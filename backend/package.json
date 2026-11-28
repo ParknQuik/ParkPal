@@ -17,6 +17,7 @@
     "knowledge:evaluate": "node scripts/knowledge-eval.js",
     "prisma:generate": "prisma generate && prisma generate --schema prisma/knowledge/schema.prisma",
     "db:migrate": "node scripts/migrate-databases.js",
+    "db:migrate:app": "node scripts/migrate-databases.js --app-only",
     "knowledge:migrate": "prisma migrate deploy --schema prisma/knowledge/schema.prisma"
   },
   "jest": {

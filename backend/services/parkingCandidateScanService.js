@@ -10,7 +10,7 @@ const pendingDriverSearches = new Map();
 
 
 const getGooglePlacesApiKey = () => {
-  return process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY;
+  return process.env.GOOGLE_PLACES_API_KEY?.trim() || process.env.GOOGLE_MAPS_API_KEY?.trim();
 };
 
 const buildGooglePlacesError = ({

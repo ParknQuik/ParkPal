@@ -69,9 +69,11 @@ exports.createPaymentSchema = Joi.object({
 
 // PaymentIntent amounts are taken from the persisted booking, never the browser.
 exports.createPaymentIntentSchema = Joi.object({
-  bookingId: Joi.number().integer().positive().required(),
-  paymentMethod: Joi.string().valid('card', 'cash', 'gcash', 'paymaya', 'grab_pay', 'paymongo', 'debit', 'credit').required()
-});
+  bookingId: Joi.number().integer().positive().optional(),
+  sessionId: Joi.number().integer().positive().optional(),
+  amount: Joi.any().forbidden(),
+  paymentMethod: Joi.string().valid('card', 'cash', 'gcash', 'paymaya', 'grab_pay', 'paymongo', 'debit', 'credit').required(),
+}).xor('bookingId', 'sessionId');
 
 /**
  * Validator for payment query parameters

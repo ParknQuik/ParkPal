@@ -302,9 +302,10 @@ export default function HostDashboard() {
                         <ViewIcon />
                       </IconButton>
                       <IconButton size="small" onClick={() => showListingQr(listing)} title="Show listing QR code" aria-label={`Show QR code for ${listing.title || listing.address}`}><span style={{ fontSize: 12, fontWeight: 700 }}>QR</span></IconButton>
-                      <Button size="small" disabled={busyListingId === listing.id} onClick={() => handleToggleListing(listing)}>
+                      <Button size="small" disabled={busyListingId === listing.id || (listing.isActive && listing.pauseBlocked)} title={listing.isActive ? listing.pauseBlockedReason || 'Pause listing' : 'Resume listing'} onClick={() => handleToggleListing(listing)}>
                         {listing.isActive ? 'Pause' : 'Resume'}
                       </Button>
+                      {listing.isActive && listing.pauseBlocked && <Typography variant="caption" display="block" color="text.secondary">{listing.pauseBlockedReason}</Typography>}
                       <IconButton
                         size="small"
                         onClick={() =>

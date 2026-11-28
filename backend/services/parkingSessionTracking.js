@@ -5,8 +5,7 @@
  * for Service 1 Analytics with sophisticated edge case handling.
  */
 
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../config/prisma');
 const GeofencingService = require('./geofencing');
 
 class ParkingSessionTrackingService {

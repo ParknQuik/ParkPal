@@ -188,7 +188,7 @@ exports.createBookingSchema = Joi.object({
       'string.pattern.base': 'Invalid license plate format (use uppercase letters, numbers, and hyphens only)',
       'string.max': 'License plate must be less than 15 characters'
     }),
-  vehicleId: Joi.number().integer().positive().optional()
+  vehicleId: Joi.number().integer().positive().required()
 });
 
 exports.reviewSchema = Joi.object({
@@ -305,17 +305,32 @@ exports.qrCheckinSchema = Joi.object({
     })
 });
 
+const walkInLocationFields = {
+  qrData: Joi.string().pattern(/^PARKPAL:[0-9]+:[0-9]+:[a-zA-Z0-9]+$/).required(),
+  userLat: Joi.number().min(-90).max(90).required(),
+  userLon: Joi.number().min(-180).max(180).required(),
+};
+exports.qrWalkInPreviewSchema = Joi.object(walkInLocationFields);
+exports.qrWalkInStartSchema = Joi.object({
+  ...walkInLocationFields,
+  vehicleId: Joi.number().integer().positive().required(),
+  expectedHourlyRate: Joi.number().min(0).required(),
+});
+
 exports.qrCheckoutSchema = Joi.object({
   sessionId: Joi.number()
     .integer()
     .positive()
-    .required()
+    .optional()
     .messages({
       'number.base': 'Session ID must be a number',
-      'number.positive': 'Session ID must be positive',
-      'any.required': 'Session ID is required'
-    })
-});
+      'number.positive': 'Session ID must be positive'
+    }),
+  bookingId: Joi.number().integer().positive().optional(),
+  paymentMethod: Joi.string().valid('cash', 'digital').optional(),
+  qrData: Joi.string().pattern(/^PARKPAL:[0-9]+:[0-9]+:[a-zA-Z0-9]+$/).required()
+    .messages({ 'string.pattern.base': 'Invalid QR code format', 'any.required': 'QR code data is required' })
+}).xor('sessionId', 'bookingId');
 
 // ID parameter validation
 exports.idParamSchema = Joi.object({

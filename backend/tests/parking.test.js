@@ -30,6 +30,9 @@ let authTokens = {};
 
 beforeAll(async () => {
   testData = await setupTestDatabase();
+  testData.vehicle = await prisma.vehicle.create({ data: {
+    userId: testData.users.driver.id, make: 'Toyota', model: 'Vios', licensePlate: 'LEGACY-TEST'
+  } });
 
   // Login test users to get tokens
   const driverLogin = await request(app)
@@ -299,6 +302,7 @@ describe('Parking API Tests', () => {
 
   describe('POST /api/v1/bookings', () => {
     beforeEach(async () => {
+      await prisma.booking.deleteMany({ where: { vehicleId: testData.vehicle.id } });
       // Ensure slot is available
       await prisma.parkingSlot.update({
         where: { id: testData.slot.id },
@@ -315,6 +319,7 @@ describe('Parking API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           slotId: testData.slot.id,
+          vehicleId: testData.vehicle.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
         });
@@ -338,6 +343,7 @@ describe('Parking API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           slotId: testData.slot.id,
+          vehicleId: testData.vehicle.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
         });
@@ -357,6 +363,7 @@ describe('Parking API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           slotId: testData.slot.id,
+          vehicleId: testData.vehicle.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
         });
@@ -383,6 +390,7 @@ describe('Parking API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           slotId: testData.slot.id,
+          vehicleId: testData.vehicle.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
         });
@@ -400,6 +408,7 @@ describe('Parking API Tests', () => {
         .post('/api/v1/bookings')
         .send({
           slotId: testData.slot.id,
+          vehicleId: testData.vehicle.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
         });
@@ -431,6 +440,7 @@ describe('Parking API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           slotId: testData.slot.id,
+          vehicleId: testData.vehicle.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
         });
@@ -455,13 +465,14 @@ describe('Parking API Tests', () => {
 
       for (let i = 0; i < 3; i++) {
         const startTime = new Date(Date.now() + 3600000 * (i + 1));
-        const endTime = new Date(Date.now() + 7200000 * (i + 1));
+        const endTime = new Date(startTime.getTime() + 3600000);
 
         await request(app)
           .post('/api/v1/bookings')
           .set('Authorization', `Bearer ${authTokens.driver}`)
           .send({
             slotId: testData.slot.id,
+            vehicleId: testData.vehicle.id,
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
           });

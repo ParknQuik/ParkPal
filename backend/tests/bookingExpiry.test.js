@@ -229,8 +229,8 @@ describe('Booking Expiry Service', () => {
         }
       });
 
-      await sendExpiryReminders();
-      const result = await sendExpiryReminders();
+      const results = await Promise.all([sendExpiryReminders(), sendExpiryReminders()]);
+      expect(results.reduce((sum, item) => sum + item.remindersSent, 0)).toBe(1);
 
       const notifications = await prisma.notification.findMany({
         where: {
@@ -239,7 +239,7 @@ describe('Booking Expiry Service', () => {
         }
       });
 
-      expect(notifications.length).toBeLessThanOrEqual(1);
+      expect(notifications.filter(notification => JSON.parse(notification.data).bookingId === booking.id)).toHaveLength(1);
     });
   });
 

@@ -30,10 +30,16 @@ class PayMongoService {
     }
 
     try {
-      // Get secrets from GCP Secret Manager or fallback to env vars
-      this.secretKey = await secretManager.getSecret('paymongo-secret-key');
-      this.publicKey = await secretManager.getSecret('paymongo-public-key');
-      this.webhookSecret = await secretManager.getSecret('paymongo-webhook-secret');
+      if (process.env.APP_ENV === 'development') {
+        // Cloud Run mounts pinned secret versions that startup validation already checked.
+        this.secretKey = process.env.PAYMONGO_SECRET_KEY;
+        this.publicKey = process.env.PAYMONGO_PUBLIC_KEY;
+        this.webhookSecret = process.env.PAYMONGO_WEBHOOK_SECRET;
+      } else {
+        this.secretKey = await secretManager.getSecret('paymongo-secret-key');
+        this.publicKey = await secretManager.getSecret('paymongo-public-key');
+        this.webhookSecret = await secretManager.getSecret('paymongo-webhook-secret');
+      }
 
       if (!this.secretKey) {
         console.warn('⚠️  PAYMONGO_SECRET_KEY not set - payment processing will fail');
@@ -42,6 +48,7 @@ class PayMongoService {
       // Create axios instance with auth
       this.client = axios.create({
         baseURL: this.baseUrl,
+        timeout: 10000,
         auth: {
           username: this.secretKey,
           password: '' // PayMongo uses secret key as username, password empty
@@ -98,7 +105,7 @@ class PayMongoService {
               source: 'parkpal-mobile-app'
             },
             // Supported payment methods
-            payment_method_allowed: [
+            payment_method_allowed: captureType === 'manual' ? ['card'] : [
               'card',
               'gcash',
               'grab_pay',
@@ -225,6 +232,29 @@ class PayMongoService {
     }
   }
 
+  async createRefund({ paymentId, amount, idempotencyKey }) {
+    await this.ensureInitialized();
+    try {
+      const response = await this.client.post('/refunds', { data: { attributes: {
+        payment_id: paymentId, amount: Math.round(amount * 100), reason: 'others',
+        notes: 'ParkPal extension conflict'
+      } } }, { headers: { 'Idempotency-Key': idempotencyKey } });
+      return { success: true, refund: response.data.data };
+    } catch (error) {
+      return { success: false, error: this._formatError(error) };
+    }
+  }
+
+  async getRefund(refundId) {
+    await this.ensureInitialized();
+    try {
+      const response = await this.client.get(`/refunds/${refundId}`);
+      return { success: true, refund: response.data.data };
+    } catch (error) {
+      return { success: false, error: this._formatError(error) };
+    }
+  }
+
   /**
    * Capture a PaymentIntent (for manual capture_type)
    * Finalizes an authorized payment and charges the customer
@@ -248,7 +278,9 @@ class PayMongoService {
         payload.data.attributes.amount = amountInCents;
       }
 
-      const response = await this.client.post(`/payment_intents/${paymentIntentId}/capture`, payload);
+      const response = await this.client.post(`/payment_intents/${paymentIntentId}/capture`, payload, {
+        headers: { 'Idempotency-Key': `parkpal-capture-${paymentIntentId}` },
+      });
 
       return {
         success: true,
@@ -414,12 +446,24 @@ class PayMongoService {
        throw new Error('PAYMONGO_WEBHOOK_SECRET not configured');
      }
 
-     const computedSignature = crypto
-       .createHmac('sha256', webhookSecret)
-       .update(rawBody)
-       .digest('hex');
+     if (typeof signature !== 'string') return false;
+     const fields = new Map();
+     for (const field of signature.split(',')) {
+       const match = /^(t|te|li)=([^=]*)$/.exec(field.trim());
+       if (!match || fields.has(match[1])) return false;
+       fields.set(match[1], match[2]);
+     }
+     const timestamp = fields.get('t');
+     const mode = this.secretKey?.startsWith('sk_live_') ? 'li'
+       : this.secretKey?.startsWith('sk_test_') ? 'te' : null;
+     const digest = fields.get(mode);
+     if (!/^\d+$/.test(timestamp || '') || !/^[a-f0-9]{64}$/i.test(digest || '')) return false;
 
-     return computedSignature === signature;
+     const computedSignature = crypto.createHmac('sha256', webhookSecret)
+       .update(`${timestamp}.`)
+       .update(rawBody)
+       .digest();
+     return crypto.timingSafeEqual(computedSignature, Buffer.from(digest, 'hex'));
    }
 
   /**

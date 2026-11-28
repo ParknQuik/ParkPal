@@ -1,5 +1,8 @@
 const { PrismaClient } = require('@prisma/client');
 const { autoCheckoutExpiredSessions, performAutoCheckout } = require('../services/autoCheckout');
+const paymongo = require('../services/paymongo');
+
+jest.mock('../services/paymongo', () => ({ getPaymentIntent: jest.fn() }));
 
 const prisma = new PrismaClient();
 
@@ -51,6 +54,48 @@ describe('Auto-Checkout Service', () => {
   });
 
   describe('performAutoCheckout', () => {
+    it('verifies a webhook-completed authorization and settles from the original quote', async () => {
+      const now = new Date();
+      const checkInTime = new Date(now.getTime() - 14 * 3600000);
+      const requestedAt = new Date(checkInTime.getTime() + 3600000);
+      const authId = 'pi_test_worker_capture';
+      const booking = await prisma.booking.create({ data: {
+        slotId: testSlot.id, userId: testUser.id, startTime: checkInTime,
+        rentalMode: 'open', status: 'active', price: 200, hostEarnings: 190, authAmount: 200, authId,
+      } });
+      const session = await prisma.parkingSession.create({ data: {
+        userId: testUser.id, slotId: testSlot.id, bookingId: booking.id,
+        sessionType: 'roadside_qr', status: 'active', checkInTime,
+      }, include: { booking: true, slot: true } });
+      const payment = await prisma.payment.create({ data: {
+        userId: testUser.id, bookingId: booking.id, transactionId: authId, paymentMethod: 'card',
+        amount: 200, status: 'completed', checkoutCaptureRequestedAt: requestedAt,
+        checkoutCaptureAmount: 52.5, checkoutParkingDue: 50,
+      } });
+      try {
+        paymongo.getPaymentIntent.mockResolvedValueOnce({ success: true, paymentIntent: { id: authId, attributes: { status: 'awaiting_capture' } } });
+        await expect(performAutoCheckout(session, now)).rejects.toThrow('requires reconciliation');
+        expect((await prisma.parkingSession.findUnique({ where: { id: session.id } })).status).toBe('active');
+
+        paymongo.getPaymentIntent.mockResolvedValueOnce({ success: true, paymentIntent: { id: authId, attributes: {
+          status: 'succeeded', payments: [{ id: 'pay_worker_capture', attributes: {
+            status: 'paid', currency: 'PHP', amount: 5250, payment_intent_id: authId,
+          } }],
+        } } });
+        await expect(performAutoCheckout(session, now)).resolves.toBe(50);
+        expect(await prisma.payment.findUnique({ where: { id: payment.id } })).toMatchObject({
+          sessionId: session.id, amount: 52.5, status: 'completed', capturedParkingAmount: 50, platformFeeAmount: 2.5,
+        });
+        expect(await prisma.payment.count({ where: { bookingId: booking.id } })).toBe(1);
+        expect(await prisma.parkingSession.findUnique({ where: { id: session.id } })).toMatchObject({ checkOutTime: requestedAt, durationMinutes: 60 });
+        expect(await prisma.booking.findUnique({ where: { id: booking.id } })).toMatchObject({ price: 50, platformFee: 2.5, hostEarnings: 47.5 });
+      } finally {
+        await prisma.payment.delete({ where: { id: payment.id } });
+        await prisma.parkingSession.delete({ where: { id: session.id } });
+        await prisma.booking.delete({ where: { id: booking.id } });
+      }
+    });
+
     it('should checkout a session and calculate correct amount without overstay', async () => {
       // Create a session from 10 hours ago
       const checkOutTime = new Date();
@@ -69,10 +114,13 @@ describe('Auto-Checkout Service', () => {
         },
       });
 
-      const amount = await performAutoCheckout(testSession, checkOutTime);
+      const results = await Promise.all([
+        performAutoCheckout(testSession, checkOutTime),
+        performAutoCheckout(testSession, checkOutTime),
+      ]);
 
       // Should be 10 hours * ₱50 = ₱500
-      expect(amount).toBe(500);
+      expect(results).toEqual(expect.arrayContaining([500, null]));
 
       // Verify session was updated
       const updatedSession = await prisma.parkingSession.findUnique({
@@ -96,6 +144,7 @@ describe('Auto-Checkout Service', () => {
       expect(payment.amount).toBe(500);
       expect(payment.paymentMethod).toBe('auto_charge');
       expect(payment.status).toBe('pending');
+      expect(await prisma.payment.count({ where: { sessionId: testSession.id } })).toBe(1);
 
       // Verify notification was created
       const notification = await prisma.notification.findFirst({

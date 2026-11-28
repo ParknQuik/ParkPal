@@ -22,8 +22,10 @@ function buildStrikeMessage(strikeType, totalStrikes, suspendedUntil) {
   return `Strike ${totalStrikes}: Your account has been suspended until ${until} due to repeated ${strikeLabel}s.`;
 }
 
-async function applyStrike(userId, strikeType, bookingId, slotAddress) {
-  const user = await prisma.user.findUnique({
+async function applyStrike(userId, strikeType, bookingId, slotAddress, tx) {
+  if (!tx) return prisma.$transaction(client => applyStrike(userId, strikeType, bookingId, slotAddress, client));
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+  const user = await tx.user.findUnique({
     where: { id: userId },
     select: { noShowCount: true, lateCancelCount: true, lastStrikeAt: true },
   });
@@ -47,7 +49,7 @@ async function applyStrike(userId, strikeType, bookingId, slotAddress) {
       ? new Date(now.getTime() + suspensionHours * 60 * 60 * 1000)
       : null;
 
-  await prisma.user.update({
+  await tx.user.update({
     where: { id: userId },
     data: {
       noShowCount: newNoShow,
@@ -63,7 +65,7 @@ async function applyStrike(userId, strikeType, bookingId, slotAddress) {
       ? 'Strike Warning'
       : `Account Suspended — Strike ${totalStrikes}`;
 
-  await prisma.notification.create({
+  await tx.notification.create({
     data: {
       userId,
       title,

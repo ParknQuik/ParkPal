@@ -15,6 +15,8 @@ const {
   autocompleteDestinationSchema,
   resolveDestinationSchema,
   qrCheckinSchema,
+  qrWalkInPreviewSchema,
+  qrWalkInStartSchema,
   qrCheckoutSchema,
   idParamSchema,
   hostEarningsQuerySchema,
@@ -463,6 +465,11 @@ app.get(
     validateBody(qrCheckinSchema),
     asyncHandler(marketplaceController.qrCheckIn));
 
+  app.post('/marketplace/qr/walk-in/preview', authenticate, validateBody(qrWalkInPreviewSchema),
+    asyncHandler(marketplaceController.previewWalkInRental));
+  app.post('/marketplace/qr/walk-in/start', authenticate, validateBody(qrWalkInStartSchema),
+    asyncHandler(marketplaceController.startWalkInRental));
+
   /**
    * @swagger
    * /api/marketplace/qr/checkout:
@@ -478,26 +485,36 @@ app.get(
    *           schema:
    *             type: object
    *             required:
-   *               - sessionId
+   *               - qrData
    *             properties:
+   *               bookingId:
+   *                 type: integer
+   *                 description: Booking ID used to find the active session. Provide this or sessionId.
    *               sessionId:
    *                 type: integer
    *                 example: 1
+   *                 description: Existing session ID caller. Provide this or bookingId.
+   *               qrData:
+   *                 type: string
+   *                 description: Signed parking-space QR data. Required for both ID paths.
    *     responses:
    *       200:
    *         description: Check-out successful with payment details
    *       400:
-   *         description: Session not active
+   *         description: Invalid QR or session not active
    *       403:
    *         description: Unauthorized
    *       404:
-   *         description: Session not found
+   *         description: Booking or active session not found
    */
   app.post(
     '/marketplace/qr/checkout',
     authenticate,
     validateBody(qrCheckoutSchema),
     asyncHandler(marketplaceController.qrCheckOut));
+
+  app.post('/marketplace/host/sessions/:id/confirm-clear', authenticate, validateParams(idParamSchema),
+    asyncHandler(marketplaceController.confirmOverdueWalkInClear));
 
   /**
    * @swagger

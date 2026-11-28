@@ -10,15 +10,13 @@ const { authRateLimit } = require('./middleware/authRateLimit');
 const morgan = require('morgan');
 const swaggerUi = require('swagger-ui-express');
 const swaggerSpec = require('./swagger');
-const cron = require('node-cron');
 
 const secretManager = require('./config/secretManager');
 const logger = require('./config/logger');
 const metrics = require('./config/metrics');
 const { authenticate } = require('./services/auth');
 const { requireAdmin } = require('./middleware/adminGuard');
-const { pruneWebPerformanceMetrics } = require('./services/webPerformanceMetrics');
-const { validateEnvironment, printEnvironmentSummary } = require('./config/env-validation');
+const { corsAllowedOrigins, validateEnvironment, printEnvironmentSummary } = require('./config/env-validation');
 
 const app = express();
 const server = http.createServer(app);
@@ -125,8 +123,9 @@ app.use(helmet({
 }));
 
 // Configure CORS properly
+const configuredOrigins = corsAllowedOrigins();
 const corsOptions = {
-    origin: process.env.NODE_ENV === 'production'
+    origin: configuredOrigins.length ? configuredOrigins : process.env.NODE_ENV === 'production'
     ? [
         'https://parkpal.com',
         'https://www.parkpal.com',
@@ -246,90 +245,8 @@ app.use(errorHandler);
 const websocketService = require('./services/websocket');
 websocketService.init(server);
 
-// Auto-checkout cron job setup
-if (process.env.NODE_ENV !== 'test') {
-  cron.schedule('0 3 * * 1', async () => {
-    const { refreshRegions } = require('./services/regionalParkingRefresh');
-    const results = await refreshRegions(require('./config/prisma'), process.env.PARKING_EXTRACT_DIRECTORY);
-    for (const result of results) {
-      if (result.error) logger.error('Regional parking refresh failed', result);
-      else logger.info('Regional parking refresh completed', result);
-    }
-  }, { timezone: 'UTC', noOverlap: true });
-  const { autoCheckoutExpiredSessions } = require('./services/autoCheckout');
-  
-  // Schedule auto-checkout job - runs every 30 minutes
-  cron.schedule('*/30 * * * *', async () => {
-    try {
-      await autoCheckoutExpiredSessions();
-    } catch (error) {
-      logger.error('[Cron] Auto-checkout failed:', error);
-    }
-  });
-  
-  logger.info('Auto-checkout cron job scheduled (every 30 minutes)');
-
-  // Booking expiry cron jobs
-  const { checkExpiredBookings, checkMissedOpenTimeBookings, sendExpiryReminders } = require('./services/bookingExpiry');
-  
-  // Check for expired bookings every 5 minutes
-  cron.schedule('*/5 * * * *', async () => {
-    try {
-      await checkExpiredBookings();
-    } catch (error) {
-      logger.error('[Cron] Booking expiry check failed:', error);
-    }
-  });
-
-  // Check for missed open time bookings every 5 minutes
-  cron.schedule('*/5 * * * *', async () => {
-    try {
-      await checkMissedOpenTimeBookings();
-    } catch (error) {
-      logger.error('[Cron] Missed open time bookings check failed:', error);
-    }
-  });
-  
-  // Send expiry reminders every 10 minutes
-  cron.schedule('*/10 * * * *', async () => {
-    try {
-      await sendExpiryReminders();
-    } catch (error) {
-      logger.error('[Cron] Expiry reminder check failed:', error);
-    }
-  });
-  
-  logger.info('Booking expiry cron jobs scheduled (expire: every 5min, reminders: every 10min)');
-
-  // Google Places coordinates are retained for no more than 30 days.
-  const { expireOldCandidateCoordinates } = require('./services/parkingCandidateScanService');
-  cron.schedule('30 2 * * *', async () => {
-    try {
-      await expireOldCandidateCoordinates();
-    } catch (error) {
-      logger.error('[Cron] Candidate coordinate cleanup failed:', error);
-    }
-  });
-
-  const { aggregateCompletedCrowdParking } = require('./services/crowdParkingAggregation');
-  cron.schedule('5 * * * *', async () => {
-    try {
-      const result = await aggregateCompletedCrowdParking();
-      logger.info('[Cron] Aggregated external parking guidance', result);
-    } catch (error) {
-      logger.error('[Cron] External parking guidance aggregation failed', { error: error.message });
-    }
-  });
-
-  cron.schedule('15 2 * * *', async () => {
-    try {
-      const result = await pruneWebPerformanceMetrics();
-      logger.info(`Pruned ${result.count} expired web performance samples`);
-    } catch (error) {
-      logger.error('Failed to prune expired web performance samples', { error: error.message });
-    }
-  });
-  logger.info('Web performance sample retention scheduled (90 days)');
+if (process.env.NODE_ENV !== 'test' && process.env.ENABLE_IN_PROCESS_CRON !== 'false') {
+  require('./services/scheduledTasks').scheduleInProcess();
 }
 
 // Only start server if not in test mode
