@@ -8,6 +8,10 @@ const cache = require('../services/cache');
 const mediaService = require('../services/mediaService');
 const paymongoService = require('../services/paymongo');
 const logger = require('../config/logger');
+const { lockBookingResources, bookingConflict, pauseBlocker, extensionError } = require('../services/bookingGuards');
+const { requestExtensionRefund, paidPaymentId } = require('../services/extensionRefunds');
+const { readCapturedPayment, captureAmounts, checkoutQuote } = require('../services/capturedPayment');
+const { billableMinutes, billableHours, walkInAmount } = require('../services/walkInBilling');
 
 // Safe JSON parse that returns a fallback on invalid JSON
 function safeJsonParse(str, fallback = []) {
@@ -747,31 +751,6 @@ exports.createBooking = async (req, res, next) => {
     let end;
     let hours, totalPrice, authAmount;
 
-    // Check for conflicting bookings (overlapping time slots) - for fixed mode
-    if (rentalMode === 'fixed' && endTime) {
-      end = new Date(endTime);
-      const conflictingBookings = await prisma.booking.findMany({
-        where: {
-          slotId: parseInt(slotId),
-          status: { in: ['confirmed', 'pending', 'active'] },
-          startTime: { lt: end },
-          OR: [{ endTime: null }, { endTime: { gt: start } }]
-        }
-      });
-
-      if (conflictingBookings.length > 0) {
-        const earliestConflict = conflictingBookings[0];
-        const conflictStart = new Date(earliestConflict.startTime);
-        return res.status(409).json({ 
-          error: 'Slot is already booked for this time period',
-          conflictingBooking: {
-            startTime: conflictStart.toISOString(),
-            message: `This slot is booked from ${conflictStart.toLocaleString()}`
-          }
-        });
-      }
-    }
-
     // Validate required fields based on rental mode
     if (!slotId || !startTime) {
       return res.status(400).json({ 
@@ -823,6 +802,8 @@ exports.createBooking = async (req, res, next) => {
       return res.status(400).json({ error: 'Cannot book your own parking slot' });
     }
 
+    if (!slot.isActive) return res.status(409).json({ error: 'Listing is paused', code: 'LISTING_PAUSED' });
+
     if (slot.status !== 'available' && !(rentalMode === 'fixed' && slot.status === 'reserved')) {
       return res.status(400).json({ error: 'Slot is not available' });
     }
@@ -852,6 +833,7 @@ exports.createBooking = async (req, res, next) => {
     if (rentalMode === 'fixed') {
       // Fixed mode: calculate exact price
       end = new Date(endTime);
+      if (end <= start) return res.status(400).json({ error: 'End time must be after start time' });
       hours = Math.ceil((end - start) / (1000 * 60 * 60));
       totalPrice = slot.price * hours;
       authAmount = null;
@@ -873,28 +855,25 @@ exports.createBooking = async (req, res, next) => {
 
     // Create booking within transaction to prevent TOCTOU race conditions
     const result = await prisma.$transaction(async (tx) => {
+      await lockBookingResources(tx, Number(slotId), Number(vehicleId));
+      const currentSlot = await tx.parkingSlot.findUnique({ where: { id: Number(slotId) } });
+      if (!currentSlot?.isActive) throw new Error('LISTING_PAUSED');
+      const currentVehicle = await tx.vehicle.findFirst({ where: { id: Number(vehicleId), userId, isActive: true } });
+      if (!currentVehicle) throw new Error('INVALID_VEHICLE');
       // Re-check for conflicting bookings within transaction
-      const conflictingBookings = rentalMode === 'fixed' && endTime
-        ? await tx.booking.findMany({
-            where: {
-              slotId: parseInt(slotId),
-              status: { in: ['confirmed', 'pending', 'active'] },
-              startTime: { lt: end },
-              OR: [{ endTime: null }, { endTime: { gt: start } }]
-            }
-          })
-        : [];
-
-      if (conflictingBookings.length > 0) {
+      const slotConflict = await bookingConflict(tx, 'slotId', Number(slotId), start, end);
+      if (slotConflict) {
         throw new Error('CONFLICT');
       }
+      const vehicleConflict = await bookingConflict(tx, 'vehicleId', Number(vehicleId), start, end);
+      if (vehicleConflict) throw new Error('VEHICLE_CONFLICT');
 
       // Create booking
       const booking = await tx.booking.create({
         data: {
           slotId: parseInt(slotId),
           userId,
-          ...(vehicleId !== undefined && { vehicleId: Number(vehicleId) }),
+          vehicleId: Number(vehicleId),
           startTime: start,
           endTime: end, // null for open mode
           rentalMode,
@@ -970,6 +949,9 @@ exports.createBooking = async (req, res, next) => {
         error: 'Slot is already booked for this time period' 
       });
     }
+    if (error.message === 'VEHICLE_CONFLICT') return res.status(409).json({ error: 'Vehicle has another booking for this time period', code: 'VEHICLE_CONFLICT' });
+    if (error.message === 'LISTING_PAUSED') return res.status(409).json({ error: 'Listing is paused', code: 'LISTING_PAUSED' });
+    if (error.message === 'INVALID_VEHICLE') return res.status(400).json({ error: 'Select an active vehicle from your account' });
     next(error);
   }
 };
@@ -1010,6 +992,104 @@ exports.createBooking = async (req, res, next) => {
  *       400:
  *         description: Validation, status, or booking timing error. Fixed booking check-in opens 15 minutes before start and closes at end.
  */
+function isWalkInQrListing(slot) {
+  return slot?.ownerId != null &&
+    (slot.slotType === 'roadside_qr' || slot.slotType === 'commercial_manual');
+}
+
+async function validateWalkInQrLocation(qrData, userLat, userLon) {
+  const qrValidation = await validateQRCode(qrData);
+  if (!qrValidation.valid) return { error: { status: 400, message: qrValidation.error } };
+  const slot = await prisma.parkingSlot.findUnique({
+    where: { id: Number(qrValidation.slotId) },
+    include: { owner: { select: { id: true, name: true } } },
+  });
+  if (!slot) return { error: { status: 404, message: 'Parking listing not found' } };
+  if (!isWalkInQrListing(slot)) {
+    return { error: { status: 400, message: 'This QR code is not for a bookable host parking space' } };
+  }
+  const distanceKm = calculateDistance(userLat, userLon, slot.lat, slot.lon);
+  if (distanceKm > 0.1) return { error: { status: 403, message: 'You must be within 100 meters of the parking space', distanceMeters: Number((distanceKm * 1000).toFixed(1)) } };
+  return { slot };
+}
+
+exports.previewWalkInRental = async (req, res, next) => {
+  try {
+    const { qrData, userLat, userLon } = req.body;
+    const result = await validateWalkInQrLocation(qrData, userLat, userLon);
+    if (result.error) return res.status(result.error.status).json(result.error);
+    const { slot } = result;
+    const user = await prisma.user.findUnique({ where: { id: req.user.id }, select: { id: true, isActive: true, suspendedUntil: true } });
+    if (!user?.isActive) return res.status(403).json({ error: 'Account is inactive' });
+    if (user.suspendedUntil && new Date(user.suspendedUntil) > new Date()) return res.status(403).json({ error: 'Your account is currently suspended', code: 'ACCOUNT_SUSPENDED', suspendedUntil: user.suspendedUntil });
+    if (!slot.isActive || slot.status !== 'available') return res.status(409).json({ error: !slot.isActive ? 'Listing is paused' : 'Parking space is not available', code: !slot.isActive ? 'LISTING_PAUSED' : 'SLOT_UNAVAILABLE' });
+    const vehicles = await prisma.vehicle.findMany({ where: { userId: req.user.id, isActive: true }, orderBy: [{ isDefault: 'desc' }, { id: 'asc' }], select: { id: true, make: true, model: true, year: true, color: true, licensePlate: true, isDefault: true } });
+    return res.json({
+      listing: { id: slot.id, title: slot.title, address: slot.address, lat: slot.lat, lon: slot.lon, price: slot.price, owner: slot.owner },
+      hourlyRate: slot.price,
+      currency: 'PHP',
+      maxDurationHours: 12,
+      vehicles,
+      available: slot.isActive && slot.status === 'available',
+    });
+  } catch (error) { next(error); }
+};
+
+exports.startWalkInRental = async (req, res, next) => {
+  try {
+    const { qrData, userLat, userLon, vehicleId, expectedHourlyRate } = req.body;
+    const userId = req.user.id;
+    const result = await validateWalkInQrLocation(qrData, userLat, userLon);
+    if (result.error) return res.status(result.error.status).json(result.error);
+    const { slot } = result;
+    if (slot.ownerId === userId) return res.status(400).json({ error: 'You cannot rent your own parking space' });
+    if (Number(slot.price) !== Number(expectedHourlyRate)) return res.status(409).json({ error: 'The hourly rate changed. Preview this space again before starting.', code: 'RATE_CHANGED' });
+    const suspendedUntil = await checkSuspension(userId);
+    if (suspendedUntil) return res.status(403).json({ error: 'Your account is currently suspended', code: 'ACCOUNT_SUSPENDED', suspendedUntil });
+    const startTime = new Date();
+    const endTime = new Date(startTime.getTime() + 12 * 60 * 60 * 1000);
+    const hourlyRate = Number(slot.price);
+    const resultRental = await prisma.$transaction(async (tx) => {
+      await lockBookingResources(tx, slot.id, Number(vehicleId));
+      const [freshSlot, user, vehicle] = await Promise.all([
+        tx.parkingSlot.findUnique({ where: { id: slot.id } }),
+        tx.user.findUnique({ where: { id: userId }, select: { isActive: true, suspendedUntil: true } }),
+        tx.vehicle.findFirst({ where: { id: Number(vehicleId), userId, isActive: true } }),
+      ]);
+      if (!isWalkInQrListing(freshSlot)) throw new Error('NOT_BOOKABLE');
+      if (!freshSlot.isActive) throw new Error('LISTING_PAUSED');
+      if (freshSlot.status !== 'available') throw new Error('SLOT_UNAVAILABLE');
+      if (Number(freshSlot.price) !== Number(expectedHourlyRate)) throw new Error('RATE_CHANGED');
+      if (!user?.isActive) throw new Error('ACCOUNT_INACTIVE');
+      if (user.suspendedUntil && new Date(user.suspendedUntil) > new Date()) throw new Error('ACCOUNT_SUSPENDED');
+      if (!vehicle) throw new Error('INVALID_VEHICLE');
+      if (await bookingConflict(tx, 'slotId', slot.id, startTime, endTime)) throw new Error('CONFLICT');
+      if (await bookingConflict(tx, 'vehicleId', Number(vehicleId), startTime, endTime)) throw new Error('VEHICLE_CONFLICT');
+
+      const price = Number((hourlyRate * 12).toFixed(2));
+      const fee = Number((price * 0.05).toFixed(2));
+      const booking = await tx.booking.create({ data: {
+        slotId: slot.id, userId, vehicleId: Number(vehicleId), startTime, endTime,
+        rentalMode: 'open', maxDuration: 12, price, authAmount: null,
+        platformFee: fee, hostEarnings: Number((price - fee).toFixed(2)), status: 'active',
+      }, include: { slot: true, vehicle: true } });
+      const session = await tx.parkingSession.create({ data: {
+        userId, slotId: slot.id, bookingId: booking.id, sessionType: 'walkin_qr',
+        checkInTime: startTime, agreedHourlyRate: hourlyRate, status: 'active',
+      }, include: { slot: true, booking: true } });
+      await tx.parkingSlot.update({ where: { id: slot.id }, data: { status: 'occupied' } });
+      return { booking, session };
+    });
+    broadcast({ type: 'qr_walkin_started', session: resultRental.session });
+    return res.status(201).json({ message: 'Walk-in rental started', ...resultRental, hourlyRate, maxDurationHours: 12 });
+  } catch (error) {
+    const status = error.message === 'INVALID_VEHICLE' ? 400 : error.message === 'ACCOUNT_SUSPENDED' || error.message === 'ACCOUNT_INACTIVE' ? 403 : error.message === 'NOT_BOOKABLE' ? 400 : 409;
+    const messages = { INVALID_VEHICLE: 'Select an active vehicle from your account', ACCOUNT_SUSPENDED: 'Your account is currently suspended', ACCOUNT_INACTIVE: 'Account is inactive', NOT_BOOKABLE: 'This QR code is not for a bookable host parking space', LISTING_PAUSED: 'Listing is paused', SLOT_UNAVAILABLE: 'Parking space is not available', RATE_CHANGED: 'The hourly rate changed. Preview this space again before starting.', CONFLICT: 'Parking space is no longer available', VEHICLE_CONFLICT: 'Vehicle has another booking during the rental window' };
+    if (messages[error.message]) return res.status(status).json({ error: messages[error.message], code: error.message });
+    next(error);
+  }
+};
+
 exports.qrCheckIn = async (req, res, next) => {
   try {
     const { qrData, bookingId, userLat, userLon } = req.body;
@@ -1098,43 +1178,42 @@ exports.qrCheckIn = async (req, res, next) => {
         }
       }
 
-      // Update booking status to active
-      await prisma.booking.update({
-        where: { id: parseInt(bookingId) },
-        data: { status: 'active' },
-      });
     }
 
-    // Create parking session
-    const session = await prisma.parkingSession.create({
-      data: {
-        userId,
-        slotId: slot.id,
-        bookingId: bookingId ? parseInt(bookingId) : null,
-        sessionType: 'roadside_qr',
-        checkInTime: new Date(),
-        status: 'active',
-      },
-    });
-
-    // Update slot status
-    await prisma.parkingSlot.update({
-      where: { id: slot.id },
-      data: { status: 'occupied' },
-    });
-
-    // Notify host of check-in
-    if (slot.ownerId !== userId) {
-      await prisma.notification.create({
+    const session = await prisma.$transaction(async (tx) => {
+      await lockBookingResources(tx, slot.id);
+      if (bookingId) {
+        const checkIn = await tx.booking.updateMany({
+          where: { id: parseInt(bookingId), status: 'confirmed' },
+          data: { status: 'active' },
+        });
+        if (!checkIn.count) return null;
+      }
+      const checkedIn = await tx.parkingSession.create({
         data: {
-          userId: slot.ownerId,
-          title: 'Driver Checked In 🚗',
-          body: `A driver has checked in to your parking spot at ${slot.address}.`,
-          type: 'check_in',
-          data: JSON.stringify({ sessionId: session.id }),
+          userId,
+          slotId: slot.id,
+          bookingId: bookingId ? parseInt(bookingId) : null,
+          sessionType: 'roadside_qr',
+          checkInTime: new Date(),
+          status: 'active',
         },
       });
-    }
+      await tx.parkingSlot.update({ where: { id: slot.id }, data: { status: 'occupied' } });
+      if (slot.ownerId && slot.ownerId !== userId) {
+        await tx.notification.create({
+          data: {
+            userId: slot.ownerId,
+            title: 'Driver Checked In 🚗',
+            body: `A driver has checked in to your parking spot at ${slot.address}.`,
+            type: 'check_in',
+            data: JSON.stringify({ sessionId: checkedIn.id }),
+          },
+        });
+      }
+      return checkedIn;
+    });
+    if (!session) return res.status(409).json({ error: 'Booking is no longer confirmed' });
 
     broadcast({ type: 'qr_checkin', session });
     res.json({ message: 'Check-in successful', session });
@@ -1159,30 +1238,42 @@ exports.qrCheckIn = async (req, res, next) => {
  *           schema:
  *             type: object
  *             required:
- *               - sessionId
+ *               - qrData
  *             properties:
+ *               bookingId:
+ *                 type: integer
+ *                 description: Booking to resolve to its active session. Provide this or sessionId.
  *               sessionId:
  *                 type: integer
+ *                 description: Existing session ID caller. Provide this or bookingId.
+ *               qrData:
+ *                 type: string
+ *                 description: Signed QR data for the parking space being checked out.
  *     responses:
  *       200:
  *         description: Check-out successful
  */
 exports.qrCheckOut = async (req, res, next) => {
   try {
-    const { sessionId } = req.body;
+    const { bookingId, sessionId, qrData } = req.body;
     const userId = req.user.id;
 
-    // Get session
-    const session = await prisma.parkingSession.findUnique({
-      where: { id: parseInt(sessionId) },
-      include: { 
-        slot: true,
-        booking: true
-      },
-    });
+    if (bookingId) {
+      const booking = await prisma.booking.findUnique({ where: { id: bookingId } });
+      if (!booking) return res.status(404).json({ error: 'Booking not found' });
+      if (booking.userId !== userId) return res.status(403).json({ error: 'Unauthorized' });
+    }
+
+    const session = bookingId
+      ? await prisma.parkingSession.findFirst({
+        where: { bookingId, status: 'active' }, include: { slot: true, booking: true },
+      })
+      : await prisma.parkingSession.findUnique({
+        where: { id: sessionId }, include: { slot: true, booking: true },
+      });
 
     if (!session) {
-      return res.status(404).json({ error: 'Session not found' });
+      return res.status(404).json({ error: bookingId ? 'No active session found for this booking' : 'Session not found' });
     }
 
     if (session.userId !== userId) {
@@ -1193,208 +1284,283 @@ exports.qrCheckOut = async (req, res, next) => {
       return res.status(400).json({ error: 'Session is not active' });
     }
 
-    // Calculate duration and amount
-    const checkOutTime = new Date();
-    const durationMinutes = Math.ceil(
-      (checkOutTime - session.checkInTime) / (1000 * 60)
-    );
-    const hours = Math.ceil(durationMinutes / 60);
-    const totalAmount = session.slot.price * hours;
+    const qrValidation = await validateQRCode(qrData);
+    if (!qrValidation.valid) return res.status(400).json({ error: qrValidation.error });
+    if (Number(qrValidation.slotId) !== session.slotId) {
+      return res.status(400).json({ error: 'QR code does not match this parking space' });
+    }
 
-    // Handle payment capture for open rental mode bookings
-    let captureResult = null;
-    if (session.booking && session.booking.rentalMode === 'open' && session.booking.authId) {
-      try {
-        const paymongoService = require('../services/paymongo');
-        const actualAmount = totalAmount;
-        const maxAmount = session.booking.authAmount || 0;
-        const actualPlatformFee = Number((actualAmount * 0.05).toFixed(2));
-        const actualCaptureAmount = actualAmount + actualPlatformFee;
-        
-        // Capture only the actual amount (up to authorized max)
-        const captureAmount = Math.min(actualCaptureAmount, maxAmount);
-        const capturedParkingAmount = Math.min(actualAmount, captureAmount);
-        const capturedPlatformFee = Math.max(0, captureAmount - capturedParkingAmount);
-        
-        
-        captureResult = await paymongoService.capturePaymentIntent(
-          session.booking.authId,
-          captureAmount
-        );
-        
-        if (!captureResult.success) {
-          logger.error('Payment capture error:', captureResult.error);
-          return res.status(500).json({ 
-            error: 'Failed to process payment',
-            details: captureResult.error.message 
+    const hostedSeed = process.env.APP_ENV === 'development';
+    const isWalkInRental = session.sessionType === 'walkin_qr';
+    const authId = session.booking?.rentalMode === 'open' && session.booking.authId;
+    let quote = null;
+    if (hostedSeed && !isWalkInRental && authId) {
+      quote = await prisma.$transaction(async (tx) => {
+        await lockBookingResources(tx, session.slotId);
+        const active = await tx.parkingSession.findFirst({ where: { id: session.id, status: 'active' }, select: { id: true } });
+        if (!active) return null;
+        const payment = await tx.payment.findFirst({ where: { bookingId: session.bookingId, purpose: 'booking', transactionId: authId } });
+        if (!payment) throw new Error('CHECKOUT_PAYMENT_FAILED');
+        const existing = checkoutQuote(payment);
+        if (existing) return existing;
+        const requestedAt = new Date();
+        const minutes = Math.max(1, Math.ceil((requestedAt - session.checkInTime) / 60000));
+        const parkingDue = Number((session.slot.price * Math.ceil(minutes / 60)).toFixed(2));
+        const captureAmount = Number(Math.min(parkingDue + Number((parkingDue * 0.05).toFixed(2)), session.booking.authAmount || 0).toFixed(2));
+        if (captureAmount <= 0) throw new Error('CHECKOUT_PAYMENT_FAILED');
+        return checkoutQuote(await tx.payment.update({ where: { id: payment.id }, data: {
+          checkoutCaptureRequestedAt: requestedAt, checkoutCaptureAmount: captureAmount, checkoutParkingDue: parkingDue,
+        } }));
+      });
+      if (!quote) return res.status(409).json({ error: 'This parking session has already been checked out' });
+    }
+
+    // A retry uses the original checkout time and amounts.
+    const checkOutTime = quote?.requestedAt || new Date();
+    const durationMinutes = isWalkInRental ? billableMinutes(session.checkInTime, checkOutTime) : Math.max(1, Math.ceil((checkOutTime - session.checkInTime) / (1000 * 60)));
+    const hours = isWalkInRental ? billableHours(session.checkInTime, checkOutTime) : Math.ceil(durationMinutes / 60);
+    const totalAmount = isWalkInRental
+      ? walkInAmount(session.agreedHourlyRate || session.slot.price, session.checkInTime, checkOutTime)
+      : quote?.parkingDue ?? Number((session.slot.price * hours).toFixed(2));
+
+    const settleCheckout = async (db) => {
+      // Handle payment capture for open rental mode bookings
+      let settledAuthorization = false;
+      if (authId) {
+        try {
+          const paymongoService = require('../services/paymongo');
+          const actualAmount = totalAmount;
+          const maxAmount = session.booking.authAmount || 0;
+          const actualPlatformFee = Number((actualAmount * 0.05).toFixed(2));
+          const actualCaptureAmount = actualAmount + actualPlatformFee;
+
+          // Capture only the actual amount (up to authorized max)
+          const requestedAmount = quote?.captureAmount ?? Math.min(actualCaptureAmount, maxAmount);
+          let captured;
+          if (hostedSeed) {
+            // Recover an earlier capture before submitting a potentially changed amount.
+            const prior = await paymongoService.getPaymentIntent(authId);
+            if (!prior.success || prior.paymentIntent?.id !== authId) throw new Error('Unable to verify checkout authorization');
+            captured = readCapturedPayment(prior.paymentIntent, authId, maxAmount);
+            if (!captured && prior.paymentIntent.attributes?.status === 'succeeded') throw new Error('Captured checkout payment requires reconciliation');
+          }
+          const alreadyCaptured = Boolean(captured);
+          if (!captured) {
+            if (quote && Date.now() - quote.requestedAt.getTime() > 23 * 60 * 60 * 1000) {
+              throw new Error('Checkout capture outcome uncertain after idempotency window');
+            }
+            const result = await paymongoService.capturePaymentIntent(authId, requestedAmount);
+            captured = readCapturedPayment(result.paymentIntent, authId, maxAmount);
+            if (!captured && (!result.success || hostedSeed)) {
+              const verification = await paymongoService.getPaymentIntent(authId);
+              captured = verification.success && readCapturedPayment(verification.paymentIntent, authId, maxAmount);
+              if (!captured) throw new Error('Failed to verify captured payment');
+            }
+          }
+          const captureAmount = captured ? captured.amount : requestedAmount;
+          if (quote && captureAmount !== requestedAmount) throw new Error('Captured checkout amount differs from the persisted quote');
+
+          // Update payment record to completed
+          // Complete the existing authorization payment for this booking.
+          const existingPayment = await db.payment.findFirst({
+            where: {
+              bookingId: session.bookingId,
+              transactionId: session.booking.authId
+            }
           });
-        }
 
-        // Update payment record to completed
-        // Complete the existing authorization payment for this booking.
-        const existingPayment = await prisma.payment.findFirst({
+          if (existingPayment) {
+            await db.payment.update({
+              where: { id: existingPayment.id },
+              data: {
+                status: 'completed',
+                ...captureAmounts(captureAmount, actualAmount),
+                ...(captured ? { providerPaymentId: captured.providerPaymentId } : {}),
+              }
+            });
+          }
+
+          // If actual amount exceeds authorized max, log overstay charge needed
+          if ((quote || !alreadyCaptured) && captureAmount === requestedAmount && actualCaptureAmount > maxAmount) {
+            const overstayAmount = actualCaptureAmount - maxAmount;
+
+            // TODO: Create additional charge or add to user balance
+            // For now, we'll create a notification for the user
+            await db.notification.create({
+              data: {
+                userId: session.userId,
+                title: 'Additional Payment Required ⚠️',
+                body: `Your parking exceeded the prepaid duration. Additional charge: ₱${overstayAmount.toFixed(2)}. Please settle this amount.`,
+                type: 'payment_required',
+                data: JSON.stringify({
+                  sessionId: session.id,
+                  bookingId: session.bookingId,
+                  overstayAmount: overstayAmount
+                }),
+              },
+            });
+          }
+          settledAuthorization = true;
+        } catch (paymentError) {
+          throw new Error('CHECKOUT_PAYMENT_FAILED', { cause: paymentError });
+        }
+      }
+
+      // Update session
+      let updatedSession;
+      if (isWalkInRental) {
+        updatedSession = await db.$transaction(async (tx) => {
+          const claimed = await tx.parkingSession.updateMany({
+            where: { id: session.id, status: 'active' },
+            data: { checkOutTime, durationMinutes, totalAmount, status: 'completed' },
+          });
+          if (claimed.count !== 1) throw new Error('WALKIN_ALREADY_CHECKED_OUT');
+          await tx.parkingSlot.update({ where: { id: session.slotId }, data: { status: 'available' } });
+          if (session.bookingId) await tx.booking.update({ where: { id: session.bookingId }, data: {
+            status: 'completed', endTime: checkOutTime, price: totalAmount,
+            platformFee: Number((totalAmount * 0.05).toFixed(2)),
+            hostEarnings: Number((totalAmount * 0.95).toFixed(2)),
+          } });
+          return tx.parkingSession.findUnique({ where: { id: session.id }, include: { slot: true, booking: true } });
+        });
+      } else {
+        updatedSession = await db.parkingSession.update({
+        where: { id: session.id },
+        data: {
+          checkOutTime,
+          durationMinutes,
+          totalAmount,
+          status: 'completed',
+        },
+        include: { slot: true, booking: true },
+        });
+      }
+
+      // Checkout releases the space; overdue rentals keep it occupied until this point or host resolution.
+      if (!isWalkInRental) await db.parkingSlot.update({ where: { id: session.slotId }, data: { status: 'available' } });
+
+      // Update booking to completed if it exists
+      if (session.bookingId && !isWalkInRental) {
+          await db.booking.update({
+          where: { id: session.bookingId },
+          data: {
+            status: 'completed',
+              endTime: checkOutTime,
+              ...(session.booking?.rentalMode === 'open' ? {
+                price: totalAmount,
+                platformFee: Number((totalAmount * 0.05).toFixed(2)),
+                hostEarnings: Number((totalAmount * 0.95).toFixed(2)),
+              } : {}),
+          },
+        });
+      }
+
+      // Reconcile the reservation payment with the completed QR checkout.
+      let payment = null;
+      if (!settledAuthorization) {
+        const existingBookingPayment = session.bookingId
+          ? await db.payment.findFirst({
+            where: { bookingId: session.bookingId, purpose: 'booking' },
+            orderBy: { createdAt: 'desc' },
+          })
+          : null;
+        if (existingBookingPayment?.paymentMethod === 'cash') {
+          const actualPlatformFee = Number((totalAmount * 0.05).toFixed(2));
+          payment = await db.payment.update({
+            where: { id: existingBookingPayment.id },
+            data: {
+              sessionId: session.id,
+              ...(session.booking?.rentalMode === 'open' ? {
+                amount: Number((totalAmount + actualPlatformFee).toFixed(2)),
+                capturedParkingAmount: totalAmount,
+                platformFeeAmount: actualPlatformFee,
+              } : {}),
+            },
+          });
+          if (session.booking?.rentalMode === 'open') {
+            await db.booking.update({
+              where: { id: session.bookingId },
+              data: {
+                price: totalAmount,
+                platformFee: actualPlatformFee,
+                hostEarnings: Number((totalAmount - actualPlatformFee).toFixed(2)),
+              },
+            });
+          }
+        } else if (existingBookingPayment) {
+          payment = await db.payment.update({
+            where: { id: existingBookingPayment.id },
+            data: { sessionId: session.id },
+          });
+        } else {
+          const paymentMethod = isWalkInRental && req.body.paymentMethod === 'cash' ? 'cash' : 'pending';
+          const platformFee = Number((totalAmount * 0.05).toFixed(2));
+          payment = await db.payment.create({
+            data: {
+              userId,
+              sessionId: session.id,
+              bookingId: session.bookingId,
+              amount: Number((totalAmount + (isWalkInRental ? platformFee : 0)).toFixed(2)),
+              capturedParkingAmount: isWalkInRental ? totalAmount : null,
+              platformFeeAmount: isWalkInRental ? platformFee : null,
+              paymentMethod,
+              status: 'pending',
+              purpose: isWalkInRental ? 'walkin_checkout' : 'booking',
+            },
+          });
+          if (isWalkInRental && session.bookingId) {
+            await db.booking.update({ where: { id: session.bookingId }, data: {
+              price: totalAmount, platformFee, hostEarnings: Number((totalAmount - platformFee).toFixed(2)),
+            } });
+          }
+        }
+      } else {
+        // Find the existing payment that was captured
+        payment = await db.payment.findFirst({
           where: {
             bookingId: session.bookingId,
             transactionId: session.booking.authId
           }
         });
-
-        if (existingPayment) {
-          await prisma.payment.update({
-            where: { id: existingPayment.id },
-            data: {
-              status: 'completed',
-              amount: captureAmount,
-              capturedParkingAmount,
-              platformFeeAmount: capturedPlatformFee
-            }
-          });
-        }
-        
-        // If actual amount exceeds authorized max, log overstay charge needed
-        if (actualCaptureAmount > maxAmount) {
-          const overstayAmount = actualCaptureAmount - maxAmount;
-          
-          // TODO: Create additional charge or add to user balance
-          // For now, we'll create a notification for the user
-          await prisma.notification.create({
-            data: {
-              userId: session.userId,
-              title: 'Additional Payment Required ⚠️',
-              body: `Your parking exceeded the prepaid duration. Additional charge: ₱${overstayAmount.toFixed(2)}. Please settle this amount.`,
-              type: 'payment_required',
-              data: JSON.stringify({ 
-                sessionId: session.id, 
-                bookingId: session.bookingId,
-                overstayAmount: overstayAmount 
-              }),
-            },
-          });
-        }
-      } catch (paymentError) {
-        logger.error('Payment capture error:', paymentError);
-        return res.status(500).json({ error: 'Failed to process payment' });
       }
-    }
 
-    // Update session
-    const updatedSession = await prisma.parkingSession.update({
-      where: { id: parseInt(sessionId) },
-      data: {
-        checkOutTime,
-        durationMinutes,
-        totalAmount,
-        status: 'completed',
-      },
-      include: { slot: true, booking: true },
-    });
-
-    // Update slot status
-    await prisma.parkingSlot.update({
-      where: { id: session.slotId },
-      data: { status: 'available' },
-    });
-
-    // Update booking to completed if it exists
-    if (session.bookingId) {
-        await prisma.booking.update({
-        where: { id: session.bookingId },
-        data: { 
-          status: 'completed',
-            endTime: checkOutTime,
-            ...(session.booking?.rentalMode === 'open' ? {
-              price: totalAmount,
-              platformFee: Number((totalAmount * 0.05).toFixed(2)),
-              hostEarnings: Number((totalAmount * 0.95).toFixed(2)),
-            } : {}),
-        },
-      });
-    }
-
-    // Reconcile the reservation payment with the completed QR checkout.
-    let payment = null;
-    if (!captureResult) {
-      const existingBookingPayment = session.bookingId
-        ? await prisma.payment.findFirst({
-          where: { bookingId: session.bookingId, purpose: 'booking' },
-          orderBy: { createdAt: 'desc' },
-        })
-        : null;
-      if (existingBookingPayment?.paymentMethod === 'cash') {
-        const actualPlatformFee = Number((totalAmount * 0.05).toFixed(2));
-        payment = await prisma.payment.update({
-          where: { id: existingBookingPayment.id },
+      // Notify user of check-out completion and payment
+      if (session.booking?.userId) {
+        await db.notification.create({
           data: {
-            sessionId: session.id,
-            ...(session.booking?.rentalMode === 'open' ? {
-              amount: Number((totalAmount + actualPlatformFee).toFixed(2)),
-              capturedParkingAmount: totalAmount,
-              platformFeeAmount: actualPlatformFee,
-            } : {}),
-          },
-        });
-        if (session.booking?.rentalMode === 'open') {
-          await prisma.booking.update({
-            where: { id: session.bookingId },
-            data: {
-              price: totalAmount,
-              platformFee: actualPlatformFee,
-              hostEarnings: Number((totalAmount - actualPlatformFee).toFixed(2)),
-            },
-          });
-        }
-      } else if (existingBookingPayment) {
-        payment = await prisma.payment.update({
-          where: { id: existingBookingPayment.id },
-          data: { sessionId: session.id },
-        });
-      } else {
-        payment = await prisma.payment.create({
-          data: {
-            userId,
-            sessionId: session.id,
-            bookingId: session.bookingId,
-            amount: totalAmount,
-            paymentMethod: 'pending',
-            status: 'pending',
+            userId: session.booking.userId,
+            title: 'Check-out Complete ✅',
+            body: `Your parking session is complete. Total: ₱${totalAmount.toFixed(2)}`,
+            type: 'check_out',
+            data: JSON.stringify({ sessionId: session.id, amount: totalAmount }),
           },
         });
       }
-    } else {
-      // Find the existing payment that was captured
-      payment = await prisma.payment.findFirst({
-        where: {
-          bookingId: session.bookingId,
-          transactionId: session.booking.authId
-        }
-      });
-    }
 
-    // Notify user of check-out completion and payment
-    if (session.booking?.userId) {
-      await prisma.notification.create({
-        data: {
-          userId: session.booking.userId,
-          title: 'Check-out Complete ✅',
-          body: `Your parking session is complete. Total: ₱${totalAmount.toFixed(2)}`,
-          type: 'check_out',
-          data: JSON.stringify({ sessionId: session.id, amount: totalAmount }),
-        },
-      });
-    }
+      // Notify host of check-out
+      if (session.slot?.ownerId) {
+        await db.notification.create({
+          data: {
+            userId: session.slot.ownerId,
+            title: 'Driver Checked Out 💵',
+            body: `Parking session ended. Your earnings: ₱${(updatedSession.booking?.hostEarnings || 0).toFixed(2)}`,
+            type: 'check_out',
+            data: JSON.stringify({ sessionId: session.id }),
+          },
+        });
+      }
+      return { updatedSession, payment };
+    };
 
-    // Notify host of check-out
-    if (session.slot?.ownerId) {
-      await prisma.notification.create({
-        data: {
-          userId: session.slot.ownerId,
-          title: 'Driver Checked Out 💵',
-          body: `Parking session ended. Your earnings: ₱${(updatedSession.booking?.hostEarnings || 0).toFixed(2)}`,
-          type: 'check_out',
-          data: JSON.stringify({ sessionId: session.id }),
-        },
-      });
-    }
+    // Serialize standard checkout with the worker before capturing an open-time authorization.
+    const result = isWalkInRental ? await settleCheckout(prisma) : await prisma.$transaction(async (tx) => {
+      await lockBookingResources(tx, session.slotId);
+      const active = await tx.parkingSession.findFirst({ where: { id: session.id, status: 'active' }, select: { id: true } });
+      if (!active) return null;
+      return settleCheckout(tx);
+    }, { timeout: 35000 });
+    if (!result) return res.status(409).json({ error: 'This parking session has already been checked out' });
+    const { updatedSession, payment } = result;
 
     broadcast({ type: 'qr_checkout', session: updatedSession });
     res.json({
@@ -1407,6 +1573,53 @@ exports.qrCheckOut = async (req, res, next) => {
     });
   } catch (error) {
     logger.error('QR check-out error:', error);
+    if (error.message === 'CHECKOUT_PAYMENT_FAILED') return res.status(500).json({ error: 'Failed to process payment' });
+    if (error.message === 'WALKIN_ALREADY_CHECKED_OUT') return res.status(409).json({ error: 'This walk-in rental has already been checked out' });
+    next(error);
+  }
+};
+
+exports.confirmOverdueWalkInClear = async (req, res, next) => {
+  try {
+    const sessionId = Number(req.params.id);
+    const session = await prisma.parkingSession.findUnique({ where: { id: sessionId }, include: { slot: true, booking: true } });
+    if (!session) return res.status(404).json({ error: 'Rental session not found' });
+    if (!session.slot || session.slot.ownerId !== req.user.id) return res.status(403).json({ error: 'Only the listing owner can confirm this space is clear' });
+    if (session.sessionType !== 'walkin_qr' || session.status !== 'active' || !session.overdueAt) return res.status(409).json({ error: 'Only an active overdue walk-in rental can be cleared' });
+    const cappedOutTime = new Date(new Date(session.checkInTime).getTime() + 12 * 60 * 60 * 1000);
+    const totalAmount = Number(((session.agreedHourlyRate || session.slot.price) * 12).toFixed(2));
+    const updated = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.parkingSession.updateMany({ where: { id: sessionId, status: 'active', overdueAt: { not: null } }, data: {
+        status: 'completed', checkOutTime: cappedOutTime, durationMinutes: 12 * 60, totalAmount,
+      } });
+      if (claimed.count !== 1) throw new Error('SESSION_NOT_CLEARABLE');
+      const fresh = session;
+      await tx.parkingSlot.update({ where: { id: fresh.slotId }, data: { status: 'available' } });
+      if (fresh.bookingId) await tx.booking.update({ where: { id: fresh.bookingId }, data: {
+        status: 'completed', endTime: cappedOutTime, price: totalAmount,
+        platformFee: Number((totalAmount * 0.05).toFixed(2)), hostEarnings: Number((totalAmount * 0.95).toFixed(2)),
+      } });
+      const existingDue = await tx.payment.findFirst({ where: { sessionId, status: { not: 'completed' } } });
+      if (!existingDue) {
+        const platformFee = Number((totalAmount * 0.05).toFixed(2));
+        await tx.payment.create({ data: {
+          userId: fresh.userId, sessionId, bookingId: fresh.bookingId,
+          amount: Number((totalAmount + platformFee).toFixed(2)), paymentMethod: 'pending',
+          status: 'pending', purpose: 'walkin_checkout', capturedParkingAmount: totalAmount,
+          platformFeeAmount: platformFee,
+        } });
+      }
+      await tx.notification.create({ data: {
+        userId: fresh.userId, title: 'Overdue rental cleared',
+        body: `The host confirmed your space is clear. The rental charge was capped at ₱${totalAmount.toFixed(2)}.`,
+        type: 'walkin_overdue_cleared', data: JSON.stringify({ sessionId }),
+      } });
+      return tx.parkingSession.findUnique({ where: { id: sessionId } });
+    });
+    broadcast({ type: 'qr_walkin_overdue_cleared', session: updated });
+    return res.json({ message: 'Parking space marked clear', session: updated, totalAmount });
+  } catch (error) {
+    if (error.message === 'SESSION_NOT_CLEARABLE') return res.status(409).json({ error: 'This rental has already been cleared' });
     next(error);
   }
 };
@@ -1667,11 +1880,20 @@ exports.getListingById = async (req, res, next) => {
 exports.getHostListings = async (req, res, next) => {
   try {
     const hostId = req.user.id;
+    const now = new Date();
 
     const listings = await prisma.parkingSlot.findMany({
       where: { ownerId: hostId },
       include: {
         zone: true,
+        parkingSessions: { where: { sessionType: 'walkin_qr', status: 'active' }, select: {
+          id: true, userId: true, checkInTime: true, agreedHourlyRate: true, overdueAt: true,
+          user: { select: { id: true, name: true } },
+        } },
+        bookings: { where: { OR: [
+          { status: 'active' },
+          { status: 'confirmed', OR: [{ endTime: null }, { endTime: { gt: now } }] },
+        ] }, select: { id: true }, take: 1 },
         reviews: {
           select: { id: true, rating: true, comment: true, createdAt: true },
         },
@@ -1682,6 +1904,11 @@ exports.getHostListings = async (req, res, next) => {
     res.json(
       listings.map((l) => ({
         ...l,
+        activeWalkInSessions: l.parkingSessions,
+        parkingSessions: undefined,
+        bookings: undefined,
+        pauseBlocked: l.bookings.length > 0,
+        pauseBlockedReason: l.bookings.length > 0 ? 'A confirmed future booking or active rental prevents pausing this listing' : null,
         amenities: safeJsonParse(l.amenities),
         photos: safeJsonParse(l.photos),
         availability: l.isActive, // Map isActive to availability for frontend
@@ -1707,6 +1934,18 @@ exports.getUserBookings = async (req, res, next) => {
       where: { userId },
       include: {
         vehicle: true,
+        sessions: {
+          where: { sessionType: 'walkin_qr' },
+          select: {
+            id: true, status: true, checkInTime: true, checkOutTime: true,
+            agreedHourlyRate: true, overdueAt: true, totalAmount: true,
+            payments: {
+              where: { status: { not: 'completed' } },
+              select: { id: true, amount: true, status: true, paymentMethod: true, purpose: true },
+              orderBy: { createdAt: 'desc' }, take: 1,
+            },
+          },
+        },
         slot: {
           include: {
             owner: { select: { id: true, name: true, email: true } },
@@ -2086,11 +2325,12 @@ exports.toggleListingAvailability = async (req, res, next) => {
 
     const nextIsActive = hasRequestedState ? req.body.isActive : !listing.isActive;
 
-    const updatedListing = await prisma.parkingSlot.update({
-      where: { id: listingId },
-      data: {
-        isActive: nextIsActive,
-      },
+    const updatedListing = await prisma.$transaction(async (tx) => {
+      await lockBookingResources(tx, listingId);
+      const current = await tx.parkingSlot.findUnique({ where: { id: listingId } });
+      if (!current || current.ownerId !== userId) throw new Error('LISTING_NOT_OWNED');
+      if (!nextIsActive && await pauseBlocker(tx, listingId)) throw new Error('PAUSE_BLOCKED');
+      return tx.parkingSlot.update({ where: { id: listingId }, data: { isActive: nextIsActive } });
     });
 
     // Invalidate listings cache
@@ -2104,6 +2344,8 @@ exports.toggleListingAvailability = async (req, res, next) => {
       },
     });
   } catch (error) {
+    if (error.message === 'PAUSE_BLOCKED') return res.status(409).json({ error: 'A confirmed future booking or active rental prevents pausing this listing', code: 'PAUSE_BLOCKED' });
+    if (error.message === 'LISTING_NOT_OWNED') return res.status(403).json({ error: 'You do not own this listing' });
     logger.error('Toggle listing availability error:', error);
     next(error);
   }
@@ -2249,60 +2491,20 @@ exports.checkExtensionAvailability = async (req, res, next) => {
       return res.status(403).json({ error: 'Unauthorized' });
     }
 
-    // Only fixed mode bookings can be extended
-    if (booking.rentalMode !== 'fixed') {
-      return res.status(400).json({ 
-        error: 'Only fixed duration bookings can be extended',
-        code: 'INVALID_RENTAL_MODE'
-      });
-    }
-
-    // Check booking status
-    if (booking.status === 'completed') {
-      return res.status(400).json({ 
-        error: 'Cannot extend completed booking',
-        code: 'BOOKING_COMPLETED'
-      });
-    }
-
-    if (booking.status === 'cancelled') {
-      return res.status(400).json({ 
-        error: 'Cannot extend cancelled booking',
-        code: 'BOOKING_CANCELLED'
-      });
-    }
-
-    // Check if booking has already ended
     const now = new Date();
+    const eligibilityError = extensionError(booking, now);
+    if (eligibilityError) return res.status(400).json({ error: eligibilityError, code: booking.rentalMode !== 'fixed' ? 'INVALID_RENTAL_MODE' : booking.status === 'completed' ? 'BOOKING_COMPLETED' : booking.status === 'cancelled' ? 'BOOKING_CANCELLED' : ['confirmed', 'active'].includes(booking.status) ? 'BOOKING_ENDED' : 'EXTENSION_INELIGIBLE' });
     const currentEndTime = new Date(booking.endTime);
-    
-    if (now > currentEndTime) {
-      return res.status(400).json({ 
-        error: 'Booking has already ended',
-        code: 'BOOKING_ENDED'
-      });
-    }
 
     // Calculate new end time
-    const requestedHours = parseInt(hours) || 1;
+    const requestedHours = hours === undefined ? 1 : Number(hours);
+    if (!Number.isInteger(requestedHours) || requestedHours < 1 || requestedHours > 4) return res.status(400).json({ error: 'Extension hours must be between 1 and 4' });
     const newEndTime = new Date(currentEndTime.getTime() + (requestedHours * 60 * 60 * 1000));
 
     // Check for conflicting bookings
-    const conflictingBookings = await prisma.booking.findMany({
-      where: {
-        slotId: booking.slotId,
-        id: { not: parseInt(id) },
-        status: { in: ['confirmed', 'active', 'pending'] },
-        OR: [
-          {
-            startTime: { lte: newEndTime },
-            endTime: { gte: currentEndTime },
-          },
-        ],
-      },
-    });
-
-    const isAvailable = conflictingBookings.length === 0;
+    const conflict = await bookingConflict(prisma, 'slotId', booking.slotId, currentEndTime, newEndTime, booking.id)
+      || (booking.vehicleId && await bookingConflict(prisma, 'vehicleId', booking.vehicleId, currentEndTime, newEndTime, booking.id));
+    const isAvailable = !conflict;
 
     // Calculate extension cost
     const extensionCost = booking.slot.price * requestedHours;
@@ -2321,8 +2523,8 @@ exports.checkExtensionAvailability = async (req, res, next) => {
         tax,
         total: totalCost,
       },
-      conflictingBooking: conflictingBookings.length > 0 ? {
-        startTime: conflictingBookings[0].startTime,
+      conflictingBooking: conflict ? {
+        startTime: conflict.startTime,
       } : null,
     });
   } catch (error) {
@@ -2348,8 +2550,8 @@ exports.extendBooking = async (req, res, next) => {
       });
     }
 
-    const extensionHours = parseInt(hours);
-    if (extensionHours < 1 || extensionHours > 4) {
+    const extensionHours = Number(hours);
+    if (!Number.isInteger(extensionHours) || extensionHours < 1 || extensionHours > 4) {
       return res.status(400).json({ 
         error: 'Extension hours must be between 1 and 4' 
       });
@@ -2393,66 +2595,52 @@ exports.extendBooking = async (req, res, next) => {
       purpose: 'extension', extensionHours, status: 'completed'
     } });
     const providerAttrs = paymentIntent.attributes;
-    const expectedCost = Number((booking.slot.price * extensionHours + 10 + booking.slot.price * extensionHours * 0.05).toFixed(2));
-    if (!extensionPayment || Math.round(extensionPayment.amount * 100) !== Number(providerAttrs.amount) || Math.round(expectedCost * 100) !== Number(providerAttrs.amount) || String(providerAttrs.currency).toUpperCase() !== 'PHP') {
+    if (!extensionPayment || Math.round(extensionPayment.amount * 100) !== Number(providerAttrs.amount) || String(providerAttrs.currency).toUpperCase() !== 'PHP') {
       return res.status(409).json({ error: 'A completed, matching extension payment is required' });
     }
-
-    // Validate booking state (same checks as availability)
-    if (booking.rentalMode !== 'fixed') {
-      return res.status(400).json({ error: 'Only fixed duration bookings can be extended' });
+    if (extensionPayment.extensionAppliedAt) return res.json({ message: 'Booking already extended', booking });
+    if (extensionPayment.refundStatus) return res.status(409).json({ error: 'Extension failed; refund is being handled', refundStatus: extensionPayment.refundStatus });
+    const providerPaymentId = paidPaymentId(paymentIntent);
+    if (!providerPaymentId) {
+      const refundStatus = await requestExtensionRefund(extensionPayment, paymentIntent);
+      if (refundStatus === 'extension_applied') {
+        return res.json({ message: 'Booking already extended', booking: await prisma.booking.findUnique({ where: { id: booking.id } }) });
+      }
+      return res.status(409).json({ error: 'Extension failed; the paid transaction needs operator refund follow-up', code: 'PAYMENT_ID_UNAVAILABLE', refundStatus });
     }
-
-    if (['completed', 'cancelled'].includes(booking.status)) {
-      return res.status(400).json({ error: `Cannot extend ${booking.status} booking` });
-    }
-
-    const now = new Date();
-    const currentEndTime = new Date(booking.endTime);
-    
-    if (now > currentEndTime) {
-      return res.status(400).json({ error: 'Booking has already ended' });
-    }
-
-    // Calculate new end time
-    const newEndTime = new Date(currentEndTime.getTime() + (extensionHours * 60 * 60 * 1000));
-
-    // Calculate costs
-    const extensionCost = booking.slot.price * extensionHours;
-    const serviceFee = 10;
-    const tax = extensionCost * 0.05;
-    const totalCost = extensionCost + serviceFee + tax;
 
     // Update booking with extension in a transaction
-    const result = await prisma.$transaction(async (tx) => {
-      // Double-check availability (race condition protection) within transaction
-      const conflictingBookings = await tx.booking.findMany({
-        where: {
-          slotId: booking.slotId,
-          id: { not: parseInt(id) },
-          status: { in: ['confirmed', 'active', 'pending'] },
-          OR: [
-            {
-              startTime: { lte: newEndTime },
-              endTime: { gte: currentEndTime },
-            },
-          ],
-        },
+    let result;
+    try {
+      result = await prisma.$transaction(async (tx) => {
+      await lockBookingResources(tx, booking.slotId, booking.vehicleId);
+      const freshPayment = await tx.payment.findUnique({ where: { id: extensionPayment.id } });
+      if (freshPayment.extensionAppliedAt) return { alreadyApplied: true, booking: await tx.booking.findUnique({ where: { id: booking.id } }) };
+      if (freshPayment.refundStatus) throw new Error('REFUND_STARTED');
+      const fresh = await tx.booking.findUnique({ where: { id: booking.id }, include: { slot: true } });
+      if (extensionError(fresh)) throw new Error('EXTENSION_INELIGIBLE');
+      const currentEndTime = new Date(fresh.endTime);
+      const newEndTime = new Date(currentEndTime.getTime() + extensionHours * 3600000);
+      if (await bookingConflict(tx, 'slotId', fresh.slotId, currentEndTime, newEndTime, fresh.id)
+        || (fresh.vehicleId && await bookingConflict(tx, 'vehicleId', fresh.vehicleId, currentEndTime, newEndTime, fresh.id))) throw new Error('SLOT_CONFLICT');
+      const extensionCost = fresh.slot.price * extensionHours;
+      const totalCost = Number((extensionCost + 10 + extensionCost * 0.05).toFixed(2));
+      if (Math.round(totalCost * 100) !== Number(providerAttrs.amount)) throw new Error('PAYMENT_AMOUNT_CHANGED');
+      const claimedPayment = await tx.payment.updateMany({
+        where: { id: extensionPayment.id, extensionAppliedAt: null, refundStatus: null },
+        data: { extensionAppliedAt: new Date(), providerPaymentId },
       });
-
-      if (conflictingBookings.length > 0) {
-        throw new Error('SLOT_CONFLICT');
-      }
+      if (!claimedPayment.count) throw new Error('REFUND_STARTED');
 
       // Update booking with extension
       const updatedBooking = await tx.booking.update({
         where: { id: parseInt(id) },
         data: {
-          originalEndTime: booking.originalEndTime || booking.endTime, // Store original if first extension
+          originalEndTime: fresh.originalEndTime || fresh.endTime,
           endTime: newEndTime,
           extensionCount: { increment: 1 },
           totalExtensionHrs: { increment: extensionHours },
-          lastExtendedAt: now,
+          lastExtendedAt: new Date(),
           price: { increment: totalCost }, // Add extension cost to total price
         },
       });
@@ -2474,16 +2662,36 @@ exports.extendBooking = async (req, res, next) => {
         },
       });
 
-      return updatedBooking;
+      return { booking: updatedBooking, newEndTime, totalCost };
     });
+    } catch (error) {
+      if (error.message === 'REFUND_STARTED') {
+        return res.status(409).json({ error: 'Extension failed; refund is being handled' });
+      }
+      if (['SLOT_CONFLICT', 'EXTENSION_INELIGIBLE', 'PAYMENT_AMOUNT_CHANGED'].includes(error.message)) {
+        const refundStatus = await requestExtensionRefund(extensionPayment, paymentIntent);
+        if (refundStatus === 'extension_applied') {
+          return res.json({ message: 'Booking already extended', booking: await prisma.booking.findUnique({ where: { id: booking.id } }) });
+        }
+        const reason = error.message === 'SLOT_CONFLICT'
+          ? 'Slot is no longer available for the requested extension time'
+          : 'Extension could not be applied';
+        const refundMessage = refundStatus === 'manual_review'
+          ? 'refund requires operator follow-up'
+          : 'a full refund has been requested';
+        return res.status(409).json({ error: `${reason}; ${refundMessage}`, code: error.message, refundStatus });
+      }
+      throw error;
+    }
+    if (result.alreadyApplied) return res.json({ message: 'Booking already extended', booking: result.booking });
 
     res.json({
       message: 'Booking extended successfully',
-      booking: result,
+      booking: result.booking,
       extension: {
         hours: extensionHours,
-        cost: totalCost,
-        newEndTime: newEndTime.toISOString(),
+        cost: result.totalCost,
+        newEndTime: result.newEndTime.toISOString(),
       },
     });
   } catch (error) {

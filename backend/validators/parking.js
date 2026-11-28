@@ -98,6 +98,7 @@ exports.updateSlotSchema = Joi.object({
  * Note: Prefer /marketplace/bookings for new bookings
  */
 exports.createBookingSchema = Joi.object({
+  vehicleId: Joi.number().integer().positive().required(),
   slotId: Joi.number()
     .integer()
     .positive()

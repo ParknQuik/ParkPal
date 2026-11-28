@@ -132,6 +132,7 @@ async function test() {
           `${API_URL}/marketplace/qr/checkout`,
           {
             sessionId: sessionId,
+            qrData: listing.data.qrCode,
           },
           {
             headers: { Authorization: `Bearer ${driverToken}` },

@@ -2,6 +2,8 @@ const WebSocket = require('ws');
 const jwt = require('jsonwebtoken');
 const url = require('url');
 const secretManager = require('../config/secretManager');
+const prisma = require('../config/prisma');
+const { isSeedInviteOnly, assertSeedAccess } = require('./seedAccess');
 
 let wss;
 let jwtSecretCache = null;
@@ -39,6 +41,16 @@ function init(server) {
     try {
       const jwtSecret = await getJwtSecret();
       const decoded = jwt.verify(token, jwtSecret);
+      if (isSeedInviteOnly()) {
+        const current = await prisma.user.findUnique({
+          where: { id: Number(decoded.id) },
+          select: { email: true, role: true, isActive: true },
+        });
+        if (!current?.isActive) throw new Error('Account is inactive or unavailable');
+        assertSeedAccess(current.email);
+        decoded.email = current.email;
+        decoded.role = current.role;
+      }
 
       // Attach user info to WebSocket connection
       ws.userId = decoded.id;

@@ -67,8 +67,8 @@ describe('parking candidate controllers', () => {
   });
 
   describe('getLiveDetails', () => {
-    it('prefers GOOGLE_PLACES_API_KEY over GOOGLE_MAPS_API_KEY for backend Places calls', async () => {
-      process.env.GOOGLE_PLACES_API_KEY = 'places-backend-key';
+    it('uses the trimmed server-side Places key ahead of the legacy Maps key', async () => {
+      process.env.GOOGLE_PLACES_API_KEY = 'places-backend-key\n';
       process.env.GOOGLE_MAPS_API_KEY = 'maps-only-key';
 
       mockPrisma.parkingCandidate.findUnique.mockResolvedValue({

@@ -17,8 +17,10 @@ async function recordWebPerformanceMetric({ name, value, rating }) {
     select: { id: true },
   });
 
-  // Also prune at most once per day on writes so scale-to-zero services still enforce retention.
-  if (Date.now() - lastPrunedAt >= PRUNE_INTERVAL_MS) await pruneWebPerformanceMetrics();
+  // Hosted retention is owned by the worker; keep the local write-time fallback.
+  if (process.env.ENABLE_IN_PROCESS_CRON !== 'false' && Date.now() - lastPrunedAt >= PRUNE_INTERVAL_MS) {
+    await pruneWebPerformanceMetrics();
+  }
   return metric;
 }
 

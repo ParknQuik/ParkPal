@@ -188,6 +188,8 @@ model ParkingSession {
   lastActivityStatus      String?         @map("last_activity_status")
   activityConfidenceLevel Int?            @map("activity_confidence_level")
   totalAmount             Float?          @map("total_amount")
+  agreedHourlyRate        Float?          @map("agreed_hourly_rate")
+  overdueAt               DateTime?       @map("overdue_at")
   status                  String          @default("active")
   createdAt               DateTime        @default(now()) @map("created_at")
   updatedAt               DateTime        @updatedAt @map("updated_at")
@@ -341,8 +343,19 @@ model Payment {
   paymentMethod String          @map("payment_method")
   purpose       String          @default("booking")
   extensionHours Int?           @map("extension_hours")
+  extensionAppliedAt DateTime?  @map("extension_applied_at")
+  providerPaymentId String?     @map("provider_payment_id")
+  refundStatus String?          @map("refund_status")
+  refundProviderId String?      @map("refund_provider_id")
+  refundIdempotencyKey String?  @unique @map("refund_idempotency_key")
+  refundRequestedAt DateTime?   @map("refund_requested_at")
+  refundLastAttemptAt DateTime? @map("refund_last_attempt_at")
+  refundError String?           @map("refund_error")
   capturedParkingAmount Float?  @map("captured_parking_amount")
   platformFeeAmount Float?      @map("platform_fee_amount")
+  checkoutCaptureRequestedAt DateTime? @map("checkout_capture_requested_at")
+  checkoutCaptureAmount Float?  @map("checkout_capture_amount")
+  checkoutParkingDue Float?     @map("checkout_parking_due")
   status        String          @default("pending")
   transactionId String?         @unique @map("transaction_id")
   createdAt     DateTime        @default(now()) @map("created_at")
@@ -392,6 +405,16 @@ model Vehicle {
   bookings     Booking[]
 
   @@map("vehicles")
+}
+
+model ScheduledTaskRun {
+  task         String
+  scheduledFor DateTime @map("scheduled_for")
+  status       String
+  completedAt  DateTime @default(now()) @map("completed_at")
+
+  @@id([task, scheduledFor])
+  @@map("scheduled_task_runs")
 }
 
 model Notification {

@@ -52,6 +52,7 @@ jest.mock('../services/paymongo', () => {
     },
   })),
   verifyWebhookSignature: jest.fn(() => true),
+  ensureInitialized: jest.fn(async () => {}),
   };
 });
 
@@ -161,6 +162,7 @@ describe('Payment API Tests', () => {
 
   it('prices extension intents on the server and binds them to the owned booking and requested hours', async () => {
     const booking = await makePendingBooking();
+    await prisma.booking.update({ where: { id: booking.id }, data: { status: 'confirmed' } });
     const response = await request(app).post('/api/v1/payments/extension-intent')
       .set('Authorization', `Bearer ${authTokens.driver}`)
       .send({ bookingId: booking.id, hours: 2, paymentMethod: 'card' });
@@ -169,6 +171,30 @@ describe('Payment API Tests', () => {
     expect(response.status).toBe(201);
     expect(response.body.amount).toBe(expected);
     expect(await prisma.payment.findFirst({ where: { transactionId: response.body.paymentIntentId } })).toMatchObject({ purpose: 'extension', extensionHours: 2, amount: expected, userId: testData.users.driver.id, bookingId: booking.id });
+  });
+
+  it('reuses a paid extension intent until the extension is applied', async () => {
+    const booking = await makePendingBooking();
+    await prisma.booking.update({ where: { id: booking.id }, data: { status: 'confirmed' } });
+    const payload = { bookingId: booking.id, hours: 1, paymentMethod: 'card' };
+    const first = await request(app).post('/api/v1/payments/extension-intent')
+      .set('Authorization', `Bearer ${authTokens.driver}`).send(payload);
+    expect(first.status).toBe(201);
+    await prisma.payment.update({ where: { id: first.body.paymentId }, data: { status: 'completed' } });
+    const second = await request(app).post('/api/v1/payments/extension-intent')
+      .set('Authorization', `Bearer ${authTokens.driver}`).send(payload);
+    expect(second.status).toBe(200);
+    expect(second.body.paymentIntentId).toBe(first.body.paymentIntentId);
+    expect(await prisma.payment.count({ where: { bookingId: booking.id, purpose: 'extension' } })).toBe(1);
+  });
+
+  it('does not create an extension intent for an unpaid booking', async () => {
+    const booking = await makePendingBooking();
+    const response = await request(app).post('/api/v1/payments/extension-intent')
+      .set('Authorization', `Bearer ${authTokens.driver}`)
+      .send({ bookingId: booking.id, hours: 1, paymentMethod: 'card' });
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/confirmed or active/);
   });
 
   it('does not create an extension intent for another users booking', async () => {
@@ -195,23 +221,42 @@ describe('Payment API Tests', () => {
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(200);
     };
-    await callWebhook('payment.paid');
-    await callWebhook('payment.paid');
+    await Promise.all([callWebhook('payment.paid'), callWebhook('payment.paid')]);
     await callWebhook('payment.failed');
     expect((await prisma.payment.findFirst({ where: { transactionId: intent.body.paymentIntentId } })).status).toBe('completed');
     expect((await prisma.booking.findUnique({ where: { id: booking.id } })).status).toBe('confirmed');
   });
 
+  it('records a captured payment for reconciliation without reopening an expired booking', async () => {
+    const booking = await makePendingBooking();
+    const intent = await request(app).post('/api/v1/payments/intent')
+      .set('Authorization', `Bearer ${authTokens.driver}`)
+      .send({ bookingId: booking.id, paymentMethod: 'card' });
+    expect(intent.status).toBe(201);
+    await prisma.booking.update({ where: { id: booking.id }, data: { status: 'expired' } });
+
+    const response = await request(app).post('/api/v1/payments/confirm')
+      .set('Authorization', `Bearer ${authTokens.driver}`)
+      .send({ paymentIntentId: intent.body.paymentIntentId });
+
+    expect(response.status).toBe(409);
+    expect(await prisma.booking.findUnique({ where: { id: booking.id } })).toMatchObject({ status: 'expired' });
+    expect(await prisma.payment.findUnique({ where: { id: intent.body.paymentId } })).toMatchObject({
+      status: 'completed', refundStatus: 'manual_review',
+    });
+  });
+
   it('derives the PHP payment amount from the stored booking and accepts no client amount', async () => {
+    const booking = await makePendingBooking();
     const response = await request(app)
       .post('/api/v1/payments/intent')
       .set('Authorization', `Bearer ${authTokens.driver}`)
-      .send({ bookingId: testBooking.id, paymentMethod: 'card' });
+      .send({ bookingId: booking.id, paymentMethod: 'card' });
 
     expect(response.status).toBe(201);
     expect(paymongoService.createPaymentIntent).toHaveBeenCalledWith(expect.objectContaining({ amount: 52.5 }));
     expect(response.body.amount).toBe(52.5);
-    const payment = await prisma.payment.findFirst({ where: { bookingId: testBooking.id, transactionId: response.body.paymentIntentId } });
+    const payment = await prisma.payment.findFirst({ where: { bookingId: booking.id, transactionId: response.body.paymentIntentId } });
     expect(payment.amount).toBe(52.5);
   });
 
@@ -574,7 +619,8 @@ describe('Payment API Tests', () => {
           .post('/api/v1/marketplace/qr/checkout')
           .set('Authorization', `Bearer ${authTokens.driver}`)
           .send({
-            sessionId: session.id
+            sessionId: session.id,
+            qrData: await require('../services/qrcode').generateQRCodeData(testData.slot.id.toString())
           });
 
         expect(response.status).toBe(200);
@@ -615,7 +661,8 @@ describe('Payment API Tests', () => {
           .post('/api/v1/marketplace/qr/checkout')
           .set('Authorization', `Bearer ${authTokens.driver}`)
           .send({
-            sessionId: session.id
+            sessionId: session.id,
+            qrData: await require('../services/qrcode').generateQRCodeData(testData.slot.id.toString())
           });
 
         expect(response.status).toBe(200);
@@ -645,7 +692,8 @@ describe('Payment API Tests', () => {
           .post('/api/v1/marketplace/qr/checkout')
           .set('Authorization', `Bearer ${authTokens.driver}`)
           .send({
-            sessionId: session.id
+            sessionId: session.id,
+            qrData: await require('../services/qrcode').generateQRCodeData(testData.slot.id.toString())
           });
 
         expect(response.status).toBe(200);

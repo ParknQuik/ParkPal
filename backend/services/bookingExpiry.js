@@ -1,261 +1,145 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../config/prisma');
+const logger = require('../config/logger');
 const { applyStrike } = require('./penaltyService');
+const { lockBookingResources } = require('./bookingGuards');
 
-async function checkExpiredBookings() {
-  try {
-    console.log('[Booking Expiry] Checking for expired bookings...');
-    
-    const now = new Date();
-    
-    const expiredBookings = await prisma.booking.findMany({
-      where: {
-        status: {
-          in: ['confirmed', 'pending']
-        },
-        endTime: {
-          lt: now
-        },
-      },
-      include: {
-        slot: true,
-        user: true,
-      }
-    });
-    
-    console.log(`[Booking Expiry] Found ${expiredBookings.length} expired bookings`);
-    
-    for (const booking of expiredBookings) {
-      await processExpiredBooking(booking);
-    }
-    
-    return { processed: expiredBookings.length };
-  } catch (error) {
-    console.error('[Booking Expiry] Error:', error);
-    throw error;
-  }
-}
+const expirableStatus = { in: ['confirmed', 'pending'] };
 
-async function processExpiredBooking(booking) {
-  try {
-    console.log(`[Booking Expiry] Processing expired booking ${booking.id}`);
-    
-    await prisma.booking.update({
-      where: { id: booking.id },
-      data: {
-        status: 'expired',
-        cancellationReason: 'Booking expired - user did not check in before end time'
-      }
-    });
-    
-    if (booking.slot.status === 'reserved') {
-      await prisma.parkingSlot.update({
-        where: { id: booking.slotId },
-        data: { status: 'available' }
-      });
-      console.log(`[Booking Expiry] Slot ${booking.slotId} released`);
-    }
-    
-    await prisma.notification.create({
-      data: {
-        userId: booking.userId,
-        title: 'Booking Expired',
-        body: `Your booking at ${booking.slot.address} has expired. You did not check in before the end time. No refund will be provided.`,
-        type: 'booking_expired',
-        data: JSON.stringify({
-          bookingId: booking.id,
-          slotId: booking.slotId,
-          endTime: booking.endTime
-        })
-      }
-    });
+async function expireBookings(where, describeExpiry) {
+  const bookings = await prisma.booking.findMany({ where, include: { slot: true } });
+  let processed = 0;
+  let failed = 0;
+  for (const booking of bookings) {
+    try {
+      const expired = await prisma.$transaction(async (tx) => {
+        await lockBookingResources(tx, booking.slotId, booking.vehicleId);
+        const expiry = describeExpiry(booking);
+        const updated = await tx.booking.updateMany({
+          where: { id: booking.id, ...where },
+          data: { status: 'expired', cancellationReason: expiry.reason },
+        });
+        if (!updated.count) return false;
 
-    const penalty = await applyStrike(booking.userId, 'no_show', booking.id, booking.slot.address);
-    console.log(`[Booking Expiry] No-show strike applied to user ${booking.userId} — total strikes: ${penalty.totalStrikes}`);
-
-    await prisma.notification.create({
-      data: {
-        userId: booking.slot.ownerId,
-        title: 'No-Show Report',
-        body: `Guest did not arrive for booking at ${booking.slot.address}. Slot has been released.`,
-        type: 'booking_no_show',
-        data: JSON.stringify({
-          bookingId: booking.id,
-          slotId: booking.slotId
-        })
-      }
-    });
-
-    console.log(`[Booking Expiry] Booking ${booking.id} marked as expired`);
-  } catch (error) {
-    console.error(`[Booking Expiry] Failed to process booking ${booking.id}:`, error);
-  }
-}
-
-async function checkMissedOpenTimeBookings(missedThresholdMinutes = 30) {
-  try {
-    console.log('[Booking Expiry] Checking for missed open-time bookings...');
-    
-    const now = new Date();
-    const thresholdTime = new Date(now.getTime() - missedThresholdMinutes * 60 * 1000);
-    
-    const missedBookings = await prisma.booking.findMany({
-      where: {
-        rentalMode: 'open',
-        status: {
-          in: ['confirmed', 'pending']
-        },
-        startTime: {
-          lt: thresholdTime
-        },
-        sessions: {
-          none: {}
+        // Keep newer bookings and occupied spaces intact.
+        await tx.parkingSlot.updateMany({
+          where: {
+            id: booking.slotId,
+            status: 'reserved',
+            bookings: { none: { status: { in: ['pending', 'confirmed', 'active'] } } },
+            parkingSessions: { none: { status: 'active' } },
+          },
+          data: { status: 'available' },
+        });
+        await tx.notification.create({
+          data: {
+            userId: booking.userId,
+            title: expiry.driverTitle,
+            body: expiry.driverMessage,
+            type: 'booking_expired',
+            data: JSON.stringify({ bookingId: booking.id, slotId: booking.slotId, ...expiry.driverData }),
+          },
+        });
+        await applyStrike(booking.userId, 'no_show', booking.id, booking.slot.address, tx);
+        if (booking.slot.ownerId) {
+          await tx.notification.create({
+            data: {
+              userId: booking.slot.ownerId,
+              title: expiry.hostTitle,
+              body: `Guest did not arrive for booking at ${booking.slot.address}.`,
+              type: 'booking_no_show',
+              data: JSON.stringify({ bookingId: booking.id, slotId: booking.slotId, ...expiry.hostData }),
+            },
+          });
         }
-      },
-      include: {
-        slot: true,
-        user: true,
-      }
-    });
-    
-    console.log(`[Booking Expiry] Found ${missedBookings.length} missed open-time bookings`);
-    
-    for (const booking of missedBookings) {
-      await processMissedOpenTimeBooking(booking, missedThresholdMinutes);
-    }
-    
-    return { processed: missedBookings.length };
-  } catch (error) {
-    console.error('[Booking Expiry] Error checking missed open-time bookings:', error);
-    throw error;
-  }
-}
-
-async function processMissedOpenTimeBooking(booking, thresholdMinutes) {
-  try {
-    console.log(`[Booking Expiry] Processing missed open-time booking ${booking.id}`);
-    
-    const cancellationReason = 'User did not check in within ' + thresholdMinutes + ' minutes of start time';
-    
-    await prisma.booking.update({
-      where: { id: booking.id },
-      data: {
-        status: 'expired',
-        cancellationReason: cancellationReason
-      }
-    });
-    
-    if (booking.slot.status === 'reserved') {
-      await prisma.parkingSlot.update({
-        where: { id: booking.slotId },
-        data: { status: 'available' }
+        return true;
       });
-      console.log(`[Booking Expiry] Slot ${booking.slotId} released`);
+      if (expired) processed += 1;
+    } catch (error) {
+      failed += 1;
+      logger.error('Booking expiry failed', { bookingId: booking.id, error: error.message });
     }
-    
-    await prisma.notification.create({
-      data: {
-        userId: booking.userId,
-        title: 'Booking Expired - No Check-In',
-        body: `Your open-time booking at ${booking.slot.address} has expired. You did not check in within ${thresholdMinutes} minutes of the start time. Your slot has been released.`,
-        type: 'booking_expired',
-        data: JSON.stringify({
-          bookingId: booking.id,
-          slotId: booking.slotId,
-          startTime: booking.startTime,
-          thresholdMinutes: thresholdMinutes
-        })
-      }
-    });
-    
-    const penalty = await applyStrike(booking.userId, 'no_show', booking.id, booking.slot.address);
-    console.log(`[Booking Expiry] No-show strike applied to user ${booking.userId} — total strikes: ${penalty.totalStrikes}`);
+  }
+  if (failed) throw new Error(`Booking expiry failed for ${failed} bookings`);
+  return { processed };
+}
 
-    await prisma.notification.create({
-      data: {
-        userId: booking.slot.ownerId,
-        title: 'No-Show: Open-Time Booking',
-        body: `Guest did not arrive for open-time booking at ${booking.slot.address}. Slot has been released.`,
-        type: 'booking_no_show',
-        data: JSON.stringify({
-          bookingId: booking.id,
-          slotId: booking.slotId,
-          rentalMode: 'open'
-        })
-      }
-    });
+function checkExpiredBookings() {
+  return expireBookings({
+    status: expirableStatus,
+    endTime: { lt: new Date() },
+  }, (booking) => ({
+    reason: 'Booking expired - user did not check in before end time',
+    driverTitle: 'Booking Expired',
+    driverMessage: `Your booking at ${booking.slot.address} has expired. You did not check in before the end time. No refund will be provided.`,
+    driverData: { endTime: booking.endTime },
+    hostTitle: 'No-Show Report',
+  }));
+}
 
-    console.log(`[Booking Expiry] Open-time booking ${booking.id} marked as expired`);
-  } catch (error) {
-    console.error(`[Booking Expiry] Failed to process open-time booking ${booking.id}:`, error);
+function checkMissedOpenTimeBookings(thresholdMinutes = 30) {
+  const threshold = new Date(Date.now() - thresholdMinutes * 60000);
+  return expireBookings({
+    status: expirableStatus,
+    rentalMode: 'open',
+    startTime: { lt: threshold },
+    sessions: { none: {} },
+  }, (booking) => ({
+    reason: `User did not check in within ${thresholdMinutes} minutes of start time`,
+    driverTitle: 'Booking Expired - No Check-In',
+    driverMessage: `Your open-time booking at ${booking.slot.address} expired. You did not check in within ${thresholdMinutes} minutes of the start time.`,
+    driverData: { startTime: booking.startTime, thresholdMinutes },
+    hostTitle: 'No-Show: Open-Time Booking',
+    hostData: { rentalMode: 'open' },
+  }));
+}
+
+function matchesBookingReminder(notification, bookingId, endTime) {
+  try {
+    const data = typeof notification.data === 'string' ? JSON.parse(notification.data) : notification.data;
+    return data?.bookingId === bookingId && (!data.endTime || data.endTime === endTime.toISOString());
+  } catch {
+    return false;
   }
 }
 
-async function sendExpiryReminders() {
-  try {
-    console.log('[Booking Expiry] Checking for upcoming expirations...');
-    
-    const now = new Date();
-    const reminderWindow = new Date(now.getTime() + 30 * 60 * 1000);
-    
-    const upcomingExpirations = await prisma.booking.findMany({
-      where: {
-        status: {
-          in: ['confirmed', 'pending']
-        },
-        endTime: {
-          gt: now,
-          lte: reminderWindow
-        }
-      },
-      include: {
-        slot: true,
-        user: true,
-      }
-    });
-    
-    console.log(`[Booking Expiry] Found ${upcomingExpirations.length} bookings expiring soon`);
-    
-    for (const booking of upcomingExpirations) {
-      const existingReminder = await prisma.notification.findFirst({
+async function sendExpiryReminders(now = new Date()) {
+  const where = {
+    status: expirableStatus,
+    endTime: { gt: now, lte: new Date(now.getTime() + 30 * 60000) },
+  };
+  const bookings = await prisma.booking.findMany({ where, select: { id: true } });
+  let remindersSent = 0;
+  for (const { id } of bookings) {
+    const sent = await prisma.$transaction(async (tx) => {
+      // Lock the booking so multiple deliveries cannot create the same reminder.
+      await tx.$queryRaw`SELECT id FROM bookings WHERE id = ${id} FOR UPDATE`;
+      const booking = await tx.booking.findFirst({ where: { id, ...where }, include: { slot: true } });
+      if (!booking) return false;
+      const recentReminders = await tx.notification.findMany({
         where: {
           userId: booking.userId,
           type: 'booking_expiry_reminder',
-          createdAt: {
-            gt: new Date(now.getTime() - 60 * 60 * 1000)
-          }
-        }
+          createdAt: { gte: new Date(now.getTime() - 60 * 60000) },
+        },
+        select: { data: true },
       });
-      
-      if (!existingReminder) {
-        const minutesLeft = Math.round((new Date(booking.endTime) - now) / (1000 * 60));
-        
-        await prisma.notification.create({
-          data: {
-            userId: booking.userId,
-            title: 'Booking Expiring Soon',
-            body: `Your booking at ${booking.slot.address} will expire in ${minutesLeft} minutes. Please check in now or your slot will be released.`,
-            type: 'booking_expiry_reminder',
-            data: JSON.stringify({
-              bookingId: booking.id,
-              minutesLeft
-            })
-          }
-        });
-        
-        console.log(`[Booking Expiry] Sent reminder for booking ${booking.id}`);
-      }
-    }
-    
-    return { remindersSent: upcomingExpirations.length };
-  } catch (error) {
-    console.error('[Booking Expiry] Reminder error:', error);
-    throw error;
+      if (recentReminders.some(item => matchesBookingReminder(item, id, booking.endTime))) return false;
+
+      const minutesLeft = Math.round((booking.endTime - now) / 60000);
+      await tx.notification.create({
+        data: {
+          userId: booking.userId,
+          title: 'Booking Expiring Soon',
+          body: `Your booking at ${booking.slot.address} will expire in ${minutesLeft} minutes. Please check in now or your slot will be released.`,
+          type: 'booking_expiry_reminder',
+          data: JSON.stringify({ bookingId: id, endTime: booking.endTime, minutesLeft }),
+        },
+      });
+      return true;
+    });
+    if (sent) remindersSent += 1;
   }
+  return { remindersSent };
 }
 
-module.exports = {
-  checkExpiredBookings,
-  checkMissedOpenTimeBookings,
-  sendExpiryReminders
-};
+module.exports = { checkExpiredBookings, checkMissedOpenTimeBookings, sendExpiryReminders };

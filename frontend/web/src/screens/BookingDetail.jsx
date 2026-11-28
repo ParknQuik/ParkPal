@@ -7,7 +7,11 @@ import {
 } from '@mui/material';
 import api from '../api';
 
-const errorMessage = (error, fallback) => error?.response?.data?.error || error?.response?.data?.message || fallback;
+const errorMessage = (error, fallback) => {
+  const message = error?.response?.data?.error || error?.response?.data?.message || fallback;
+  const status = error?.response?.data?.refundStatus;
+  return status ? `${message} Refund status: ${status.replaceAll('_', ' ')}.` : message;
+};
 
 export default function BookingDetail() {
   const { id } = useParams();

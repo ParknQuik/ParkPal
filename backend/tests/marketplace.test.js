@@ -22,6 +22,9 @@ jest.mock('../services/paymongo', () => {
       },
     },
   })),
+  createRefund: jest.fn(async ({ paymentId }) => ({ success: true, refund: { id: `re_${paymentId}`, attributes: { status: 'succeeded' } } })),
+  getRefund: jest.fn(async (refundId) => ({ success: true, refund: { id: refundId, attributes: { status: 'succeeded' } } })),
+  capturePaymentIntent: jest.fn(async () => ({ success: true })),
   };
 });
 
@@ -55,6 +58,9 @@ let developmentApp;
 
 beforeAll(async () => {
   testData = await setupTestDatabase();
+  testData.vehicle = await prisma.vehicle.create({ data: {
+    userId: testData.users.driver.id, make: 'Toyota', model: 'Vios', licensePlate: 'MARKET-TEST'
+  } });
 
   // Login test users to get tokens
   const driverLogin = await request(app)
@@ -182,7 +188,7 @@ describe('Marketplace API Tests', () => {
     it('should fail with missing required fields', async () => {
       const response = await request(app)
         .post('/api/v1/marketplace/listings')
-        .set('Authorization', `Bearer ${authTokens.admin}`)
+        .set('Authorization', `Bearer ${authTokens.host}`)
         .send({
           lat: 14.5320,
           // Missing lon, price, address, slotType
@@ -205,7 +211,8 @@ describe('Marketplace API Tests', () => {
         expect(response.status).toBe(200);
         expect(mediaService.generateListingPhotoUploadUrl).toHaveBeenCalledWith(
           testData.slot.id,
-          'space.jpg'
+          'space.jpg',
+          'image/jpeg'
         );
         expect(response.body).toHaveProperty('uploadUrl');
       });
@@ -475,6 +482,7 @@ describe('Marketplace API Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
+          vehicleId: testData.vehicle.id,
         });
 
       expect(response.status).toBe(201);
@@ -503,6 +511,7 @@ describe('Marketplace API Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
+          vehicleId: testData.vehicle.id,
         });
 
       expect(response.status).toBe(400);
@@ -526,6 +535,7 @@ describe('Marketplace API Tests', () => {
           slotId: 99999,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
+          vehicleId: testData.vehicle.id,
         });
 
       expect(response.status).toBe(404);
@@ -542,6 +552,7 @@ describe('Marketplace API Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
+          vehicleId: testData.vehicle.id,
         });
 
       const slot = await prisma.parkingSlot.findUnique({
@@ -639,7 +650,8 @@ describe('Marketplace API Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
           endTime: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       expect(response.status).toBe(201);
@@ -657,7 +669,8 @@ describe('Marketplace API Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
           rentalMode: 'open',
-          maxDuration: 12
+          maxDuration: 12,
+          vehicleId: testData.vehicle.id,
         });
 
       expect(response.status).toBe(201);
@@ -732,7 +745,8 @@ describe('Marketplace API Tests', () => {
         .send({
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
           // Missing endTime
         });
 
@@ -747,7 +761,8 @@ describe('Marketplace API Tests', () => {
         .send({
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          rentalMode: 'open'
+          rentalMode: 'open',
+          vehicleId: testData.vehicle.id,
           // Missing maxDuration
         });
 
@@ -881,17 +896,18 @@ describe('Marketplace API Tests', () => {
 
   describe('POST /api/v1/marketplace/qr/checkout', () => {
     let sessionId;
+    let qrData;
 
     beforeEach(async () => {
       // Create an active session first
       const { generateQRCodeData } = require('../services/qrcode');
-      const qrCode = await generateQRCodeData(testData.slot.id.toString());
+      qrData = await generateQRCodeData(testData.slot.id.toString());
 
       const checkinResponse = await request(app)
         .post('/api/v1/marketplace/qr/checkin')
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
-          qrData: qrCode,
+          qrData,
           userLat: testData.slot.lat,
           userLon: testData.slot.lon,
         });
@@ -908,6 +924,7 @@ describe('Marketplace API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           sessionId,
+          qrData,
         });
 
       expect(response.status).toBe(200);
@@ -924,9 +941,17 @@ describe('Marketplace API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           sessionId: 99999,
+          qrData,
         });
 
       expect(response.status).toBe(404);
+    });
+
+    it('requires signed QR data for a session ID checkout', async () => {
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ sessionId });
+      expect(response.status).toBe(400);
+      expect((await prisma.parkingSession.findUnique({ where: { id: sessionId } })).status).toBe('active');
     });
 
     it('should fail if session belongs to different user', async () => {
@@ -935,6 +960,7 @@ describe('Marketplace API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.host}`)
         .send({
           sessionId,
+          qrData,
         });
 
       expect(response.status).toBe(403);
@@ -946,6 +972,7 @@ describe('Marketplace API Tests', () => {
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
           sessionId,
+          qrData,
         });
 
       const slot = await prisma.parkingSlot.findUnique({
@@ -953,6 +980,161 @@ describe('Marketplace API Tests', () => {
       });
 
       expect(slot.status).toBe('available');
+    });
+
+    const createBookingSession = async () => {
+      const booking = await prisma.booking.create({ data: {
+        slotId: testData.slot.id, userId: testData.users.driver.id,
+        vehicleId: testData.vehicle.id, startTime: new Date(Date.now() - 3600000),
+        endTime: new Date(Date.now() + 3600000), status: 'active', rentalMode: 'open',
+        price: 50, platformFee: 2.5, hostEarnings: 47.5,
+        authId: `checkout-auth-${Date.now()}`, authAmount: 500,
+      } });
+      await prisma.parkingSession.update({ where: { id: sessionId }, data: { bookingId: booking.id } });
+      return booking;
+    };
+
+    it('checks out an active session by booking ID and verified QR', async () => {
+      const booking = await createBookingSession();
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ bookingId: booking.id, qrData });
+      expect(response.status).toBe(200);
+      expect(response.body.session.id).toBe(sessionId);
+      expect(paymongoService.capturePaymentIntent).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconciles a captured authorization after an uncertain capture response', async () => {
+      const booking = await createBookingSession();
+      const payment = await prisma.payment.create({ data: {
+        userId: booking.userId, bookingId: booking.id, amount: 500,
+        paymentMethod: 'card', status: 'authorized', transactionId: booking.authId,
+      } });
+      paymongoService.capturePaymentIntent.mockResolvedValueOnce({ success: false, error: { message: 'timeout' } });
+      paymongoService.__mockPaymentDetails.set(booking.authId, {
+        status: 'succeeded',
+        payments: [{ id: 'pay_recovered', attributes: {
+          status: 'paid', currency: 'PHP', amount: 5250, payment_intent_id: booking.authId,
+        } }],
+      });
+
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ bookingId: booking.id, qrData });
+      expect(response.status).toBe(200);
+      expect(response.body.payment).toMatchObject({ id: payment.id, status: 'completed', amount: 52.5, providerPaymentId: 'pay_recovered' });
+      expect(await prisma.payment.count({ where: { bookingId: booking.id } })).toBe(1);
+    });
+
+    it('restores a seed checkout from a paid authorization without capturing again', async () => {
+      const booking = await createBookingSession();
+      await prisma.payment.create({ data: {
+        userId: booking.userId, bookingId: booking.id, amount: 500,
+        paymentMethod: 'card', status: 'authorized', transactionId: booking.authId,
+      } });
+      paymongoService.__mockPaymentDetails.set(booking.authId, {
+        status: 'succeeded',
+        payments: [{ id: 'pay_seed_prior', attributes: {
+          status: 'paid', currency: 'PHP', amount: 5250, payment_intent_id: booking.authId,
+        } }],
+      });
+      const previous = process.env.APP_ENV;
+      process.env.APP_ENV = 'development';
+      try {
+        const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+          .set('Authorization', `Bearer ${authTokens.driver}`).send({ bookingId: booking.id, qrData });
+        expect(response.status).toBe(200);
+        expect(response.body.payment).toMatchObject({ status: 'completed', amount: 52.5, providerPaymentId: 'pay_seed_prior' });
+        expect(paymongoService.capturePaymentIntent).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.APP_ENV;
+        else process.env.APP_ENV = previous;
+      }
+    });
+
+    it('reuses the persisted seed quote after elapsed time changes the calculated rental price', async () => {
+      const booking = await createBookingSession();
+      const payment = await prisma.payment.create({ data: {
+        userId: booking.userId, bookingId: booking.id, amount: 500,
+        paymentMethod: 'card', status: 'authorized', transactionId: booking.authId,
+      } });
+      paymongoService.__mockPaymentDetails.set(booking.authId, { status: 'awaiting_capture' });
+      paymongoService.capturePaymentIntent.mockResolvedValueOnce({ success: false, error: { message: 'timeout' } });
+      const previous = process.env.APP_ENV;
+      process.env.APP_ENV = 'development';
+      jest.useFakeTimers({ doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'nextTick', 'performance'] });
+      const checkout = () => request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ bookingId: booking.id, qrData });
+      try {
+        expect((await checkout()).status).toBe(500);
+        const quote = await prisma.payment.findUnique({ where: { id: payment.id } });
+        expect(quote.checkoutCaptureAmount).toBeGreaterThan(0);
+        jest.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+        paymongoService.capturePaymentIntent.mockResolvedValueOnce({ success: true, paymentIntent: {
+          id: booking.authId, attributes: { status: 'succeeded', payments: [{ id: 'pay_quoted', attributes: {
+            status: 'paid', currency: 'PHP', amount: Math.round(quote.checkoutCaptureAmount * 100), payment_intent_id: booking.authId,
+          } }] },
+        } });
+        const response = await checkout();
+        expect(response.status).toBe(200);
+        expect(paymongoService.capturePaymentIntent).toHaveBeenNthCalledWith(1, booking.authId, quote.checkoutCaptureAmount);
+        expect(paymongoService.capturePaymentIntent).toHaveBeenNthCalledWith(2, booking.authId, quote.checkoutCaptureAmount);
+        expect(response.body.session.checkOutTime).toBe(quote.checkoutCaptureRequestedAt.toISOString());
+        expect(response.body.payment).toMatchObject({ amount: quote.checkoutCaptureAmount, capturedParkingAmount: quote.checkoutParkingDue });
+      } finally {
+        jest.useRealTimers();
+        if (previous === undefined) delete process.env.APP_ENV;
+        else process.env.APP_ENV = previous;
+      }
+    });
+
+    it.each([
+      ['wrong space', async () => require('../services/qrcode').generateQRCodeData(String(testData.slot.id + 1)), 'QR code does not match this parking space'],
+      ['invalid signature', async () => `PARKPAL:${testData.slot.id}:${Date.now()}:deadbeef`, 'QR code verification failed'],
+    ])('rejects %s before payment or session update', async (_label, makeQr, error) => {
+      const booking = await createBookingSession();
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`)
+        .send({ bookingId: booking.id, qrData: await makeQr() });
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe(error);
+      expect(paymongoService.capturePaymentIntent).not.toHaveBeenCalled();
+      expect((await prisma.parkingSession.findUnique({ where: { id: sessionId } })).status).toBe('active');
+      expect((await prisma.booking.findUnique({ where: { id: booking.id } })).status).toBe('active');
+    });
+
+    it('rejects a booking without an active session', async () => {
+      const booking = await createBookingSession();
+      await prisma.parkingSession.update({ where: { id: sessionId }, data: { status: 'completed' } });
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ bookingId: booking.id, qrData });
+      expect(response.status).toBe(404);
+      expect(response.body.error).toBe('No active session found for this booking');
+      expect(paymongoService.capturePaymentIntent).not.toHaveBeenCalled();
+    });
+
+    it('rejects a booking with no session', async () => {
+      const booking = await createBookingSession();
+      await prisma.parkingSession.update({ where: { id: sessionId }, data: { bookingId: null } });
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ bookingId: booking.id, qrData });
+      expect(response.status).toBe(404);
+      expect(paymongoService.capturePaymentIntent).not.toHaveBeenCalled();
+    });
+
+    it('rejects a wrong QR on the existing session ID path', async () => {
+      const wrongQr = await require('../services/qrcode').generateQRCodeData(String(testData.slot.id + 1));
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.driver}`).send({ sessionId, qrData: wrongQr });
+      expect(response.status).toBe(400);
+      expect((await prisma.parkingSession.findUnique({ where: { id: sessionId } })).status).toBe('active');
+    });
+
+    it('rejects checkout of another driver’s booking', async () => {
+      const booking = await createBookingSession();
+      const response = await request(app).post('/api/v1/marketplace/qr/checkout')
+        .set('Authorization', `Bearer ${authTokens.host}`).send({ bookingId: booking.id, qrData });
+      expect(response.status).toBe(403);
+      expect(paymongoService.capturePaymentIntent).not.toHaveBeenCalled();
+      expect((await prisma.parkingSession.findUnique({ where: { id: sessionId } })).status).toBe('active');
     });
   });
 
@@ -1098,7 +1280,7 @@ describe('Marketplace API Tests', () => {
         paymentMethod: 'card', status: 'completed', purpose: 'extension', extensionHours: hours,
         transactionId,
       } });
-      paymongoService.__mockPaymentDetails.set(transactionId, { status: 'succeeded', amount: Math.round(amount * 100), currency: 'PHP' });
+      paymongoService.__mockPaymentDetails.set(transactionId, { status: 'succeeded', amount: Math.round(amount * 100), currency: 'PHP', payments: [{ id: `pay_${transactionId}`, attributes: { status: 'paid' } }] });
     };
 
     describe('GET /api/v1/marketplace/bookings/:id/extension-availability', () => {
@@ -1355,6 +1537,15 @@ describe('Marketplace API Tests', () => {
         expect(response.status).toBe(409);
         expect(response.body.error).toContain('no longer available');
         expect(response.body.code).toBe('SLOT_CONFLICT');
+        expect(response.body.refundStatus).toBe('succeeded');
+        const payment = await prisma.payment.findFirst({ where: { transactionId: 'test_payment_intent_123' } });
+        expect(payment).toMatchObject({ providerPaymentId: 'pay_test_payment_intent_123', refundStatus: 'succeeded', refundProviderId: 're_pay_test_payment_intent_123' });
+        expect(payment.refundIdempotencyKey).toBeTruthy();
+        const duplicate = await request(app).post(`/api/v1/marketplace/bookings/${extendableBooking.id}/extend`)
+          .set('Authorization', `Bearer ${authTokens.driver}`)
+          .send({ hours: 2, paymentIntentId: 'test_payment_intent_123' });
+        expect(duplicate.status).toBe(409);
+        expect(paymongoService.createRefund).toHaveBeenCalledTimes(1);
       });
 
       it('should notify slot owner of extension', async () => {
@@ -1680,6 +1871,90 @@ describe('Booking Expiry Status Tests', () => {
       const expiredBooking = bookings.find(b => b.status === 'expired');
       expect(expiredBooking).toBeTruthy();
       expect(expiredBooking.status).toBe('expired');
+    });
+  });
+
+  describe('Pause and vehicle overlap safeguards', () => {
+    beforeEach(async () => {
+      await prisma.payment.deleteMany({ where: { booking: { slotId: testData.slot.id } } });
+      await prisma.booking.deleteMany({ where: { slotId: testData.slot.id } });
+      await prisma.booking.deleteMany({ where: { vehicleId: testData.vehicle.id } });
+      await prisma.parkingSlot.deleteMany({ where: { slotNumber: { in: ['SECOND-VEHICLE', 'RACE-VEHICLE'] } } });
+      await prisma.parkingSlot.update({ where: { id: testData.slot.id }, data: { isActive: true, status: 'available' } });
+    });
+    const interval = () => ({
+      startTime: new Date(Date.now() + 2 * 3600000).toISOString(),
+      endTime: new Date(Date.now() + 3 * 3600000).toISOString(),
+    });
+    const book = (slotId, times, vehicleId = testData.vehicle.id) => request(app)
+      .post('/api/v1/marketplace/bookings')
+      .set('Authorization', `Bearer ${authTokens.driver}`)
+      .send({ slotId, vehicleId, ...times });
+    const toggle = (isActive) => request(app)
+      .patch(`/api/v1/marketplace/listings/${testData.slot.id}/toggle`)
+      .set('Authorization', `Bearer ${authTokens.host}`)
+      .send({ isActive });
+
+    it.each(['confirmed', 'active'])('blocks Pause for a %s rental', async (status) => {
+      const times = interval();
+      await prisma.booking.create({ data: { slotId: testData.slot.id, userId: testData.users.driver.id,
+        vehicleId: testData.vehicle.id, startTime: new Date(times.startTime), endTime: new Date(times.endTime),
+        status, price: 50, platformFee: 2.5, hostEarnings: 47.5 } });
+      const response = await toggle(false);
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('PAUSE_BLOCKED');
+      expect((await prisma.parkingSlot.findUnique({ where: { id: testData.slot.id } })).isActive).toBe(true);
+    });
+
+    it.each(['pending', 'completed'])('allows Pause for a %s booking and rejects direct booking on paused listing', async (status) => {
+      const times = interval();
+      await prisma.booking.create({ data: { slotId: testData.slot.id, userId: testData.users.driver.id,
+        vehicleId: testData.vehicle.id, startTime: new Date(times.startTime), endTime: new Date(times.endTime),
+        status, price: 50, platformFee: 2.5, hostEarnings: 47.5 } });
+      expect((await toggle(false)).status).toBe(200);
+      const response = await book(testData.slot.id, times);
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('LISTING_PAUSED');
+      expect((await toggle(true)).status).toBe(200);
+    });
+
+    it('blocks overlapping same-vehicle bookings across spaces and permits touching intervals', async () => {
+      const secondSlot = await createTestSlot(testData.users.host.id, testData.zone.id, { slotNumber: 'SECOND-VEHICLE' });
+      const times = interval();
+      expect((await book(testData.slot.id, times)).status).toBe(201);
+      const overlapping = await book(secondSlot.id, times);
+      expect(overlapping.status).toBe(409);
+      expect(overlapping.body.code).toBe('VEHICLE_CONFLICT');
+      const touching = await book(secondSlot.id, { startTime: times.endTime, endTime: new Date(new Date(times.endTime).getTime() + 3600000).toISOString() });
+      expect(touching.status).toBe(201);
+    });
+
+    it('serializes simultaneous bookings for the same vehicle', async () => {
+      const secondSlot = await createTestSlot(testData.users.host.id, testData.zone.id, { slotNumber: 'RACE-VEHICLE' });
+      const times = interval();
+      const responses = await Promise.all([book(testData.slot.id, times), book(secondSlot.id, times)]);
+      expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+    });
+
+    it('treats an open rental as holding its vehicle until it becomes terminal', async () => {
+      const secondSlot = await createTestSlot(testData.users.host.id, testData.zone.id, { slotNumber: 'OPEN-VEHICLE' });
+      const startTime = new Date(Date.now() + 3600000).toISOString();
+      const open = await book(testData.slot.id, { startTime, rentalMode: 'open', maxDuration: 12 });
+      expect(open.status).toBe(201);
+      const future = { startTime: new Date(Date.now() + 4 * 3600000).toISOString(), endTime: new Date(Date.now() + 5 * 3600000).toISOString() };
+      expect((await book(secondSlot.id, future)).body.code).toBe('VEHICLE_CONFLICT');
+      await prisma.booking.update({ where: { id: open.body.booking.id }, data: { status: 'completed' } });
+      expect((await book(secondSlot.id, future)).status).toBe(201);
+    });
+
+    it('requires a vehicle and rejects booking after Pause', async () => {
+      const times = interval();
+      const absent = await request(app).post('/api/v1/marketplace/bookings')
+        .set('Authorization', `Bearer ${authTokens.driver}`)
+        .send({ slotId: testData.slot.id, ...times });
+      expect(absent.status).toBe(400);
+      expect((await toggle(false)).status).toBe(200);
+      expect((await book(testData.slot.id, times)).body.code).toBe('LISTING_PAUSED');
     });
   });
 });

@@ -16,7 +16,8 @@ jest.mock('../services/paymongo', () => {
   publicKey: 'pk_test_public',
   createPaymentIntent: jest.fn(async ({ amount = 0, captureType = 'automatic', metadata = {} } = {}) => {
     const id = `pi_${captureType === 'manual' ? 'manual' : 'auto'}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-    const attributes = { client_key: 'pi_test_client_key', status: captureType === 'manual' ? 'awaiting_capture' : 'succeeded', amount: Math.round(amount * 100), currency: 'PHP', metadata };
+    const attributes = { client_key: 'pi_test_client_key', status: captureType === 'manual' ? 'awaiting_capture' : 'succeeded', amount: Math.round(amount * 100), currency: 'PHP', metadata,
+      payments: captureType === 'manual' ? [] : [{ id: `pay_${id}`, attributes: { status: 'paid' } }] };
     mockIntentDetails.set(id, attributes);
     return {
     success: true,
@@ -61,6 +62,9 @@ describe('Rental Modes Integration Tests', () => {
 
   beforeAll(async () => {
     testData = await setupTestDatabase();
+    testData.vehicle = await prisma.vehicle.create({ data: {
+      userId: testData.users.driver.id, make: 'Toyota', model: 'Vios', licensePlate: 'RENTAL-TEST'
+    } });
 
     // Login all users
     const driverLogin = await request(app)
@@ -132,7 +136,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       expect(bookingResponse.status).toBe(201);
@@ -219,7 +224,8 @@ describe('Rental Modes Integration Tests', () => {
         .post('/api/v1/marketplace/qr/checkout')
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
-          sessionId
+          sessionId,
+          qrData
         });
 
       expect(checkoutResponse.status).toBe(200);
@@ -258,7 +264,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           rentalMode: 'open',
-          maxDuration: 12
+          maxDuration: 12,
+          vehicleId: testData.vehicle.id,
         });
 
       expect(bookingResponse.status).toBe(201);
@@ -326,7 +333,8 @@ describe('Rental Modes Integration Tests', () => {
         .post('/api/v1/marketplace/qr/checkout')
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
-          sessionId
+          sessionId,
+          qrData
         });
 
       expect(checkoutResponse.status).toBe(200);
@@ -359,7 +367,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
           endTime: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       const bookingId = bookingResponse.body.booking.id;
@@ -382,7 +391,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 20 * 60 * 1000).toISOString(),
           endTime: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       const bookingId = bookingResponse.body.booking.id;
@@ -407,7 +417,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
           endTime: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       const bookingId = bookingResponse.body.booking.id;
@@ -451,7 +462,8 @@ describe('Rental Modes Integration Tests', () => {
         .post('/api/v1/marketplace/qr/checkout')
         .set('Authorization', `Bearer ${authTokens.driver}`)
         .send({
-          sessionId: 999999
+          sessionId: 999999,
+          qrData: await require('../services/qrcode').generateQRCodeData(testData.slot.id.toString())
         });
 
       expect(checkoutResponse.status).toBe(404);
@@ -469,7 +481,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       expect(firstBooking.status).toBe(201);
@@ -482,7 +495,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
           endTime: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       expect(overlappingBooking.status).toBe(409);
@@ -503,7 +517,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       const bookingId = bookingResponse.body.booking.id;
@@ -529,7 +544,7 @@ describe('Rental Modes Integration Tests', () => {
       const checkoutResponse = await request(app)
         .post('/api/v1/marketplace/qr/checkout')
         .set('Authorization', `Bearer ${authTokens.driver}`)
-        .send({ sessionId: checkinResponse.body.session.id });
+        .send({ sessionId: checkinResponse.body.session.id, qrData });
 
       // Check host earnings
       const earningsResponse = await request(app)
@@ -566,7 +581,8 @@ describe('Rental Modes Integration Tests', () => {
           slotId: testData.slot.id,
           startTime: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
           endTime: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
-          rentalMode: 'fixed'
+          rentalMode: 'fixed',
+          vehicleId: testData.vehicle.id,
         });
 
       // Mark as completed
