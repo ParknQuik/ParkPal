@@ -131,6 +131,8 @@ function getListingsCacheKey(params) {
     slotType,
     status,
     q,
+    availableFrom,
+    availableTo,
     offset,
     limit,
     sort,
@@ -150,6 +152,7 @@ function getListingsCacheKey(params) {
     minPrice ? `min:${minPrice}` : '',
     maxPrice ? `max:${maxPrice}` : '',
     amenities ? `am:${amenities}` : '',
+    availableFrom && availableTo ? `time:${new Date(availableFrom).toISOString()}:${new Date(availableTo).toISOString()}` : '',
     `page:${offset || 0}:${limit || 20}`,
     sort ? `sort:${sort}` : '',
   ];

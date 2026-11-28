@@ -225,6 +225,22 @@ exports.reviewSchema = Joi.object({
     .optional()
 });
 
+exports.searchPlacesSchema = Joi.object({
+  q: Joi.string().trim().min(2).max(120).required(),
+});
+
+const destinationSessionToken = Joi.string().max(36).pattern(/^[a-zA-Z0-9_-]+$/).required();
+
+exports.autocompleteDestinationSchema = Joi.object({
+  q: Joi.string().trim().min(3).max(120).required(),
+  sessionToken: destinationSessionToken,
+}).required();
+
+exports.resolveDestinationSchema = Joi.object({
+  placeId: Joi.string().trim().pattern(/^[a-zA-Z0-9_-]+$/).required(),
+  sessionToken: destinationSessionToken,
+}).required();
+
 exports.searchListingsSchema = Joi.object({
   refresh: Joi.boolean().optional(),
   q: Joi.string().optional(),  // Add search query

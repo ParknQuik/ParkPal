@@ -1,5 +1,8 @@
 const marketplaceController = require('../controllers/marketplaceController');
+const { searchPlaces } = require('../services/placeSearch');
+const googleDestinationSearch = require('../services/googleDestinationSearch');
 const { authenticate, optionalAuthenticate } = require('../services/auth');
+const { isSeedInviteOnly } = require('../services/seedAccess');
 const { paginate, validateSort } = require('../middleware/pagination');
 const { validateBody, validateQuery, validateParams } = require('../middleware/validation');
 const {
@@ -8,6 +11,9 @@ const {
   createBookingSchema,
   reviewSchema,
   searchListingsSchema,
+  searchPlacesSchema,
+  autocompleteDestinationSchema,
+  resolveDestinationSchema,
   qrCheckinSchema,
   qrCheckoutSchema,
   idParamSchema,
@@ -17,7 +23,25 @@ const {
 const { asyncHandler } = require('../middleware/errorHandler');
 
 module.exports = (app) => {
-  app.post('/marketplace/discovery/google', optionalAuthenticate,
+  app.get('/marketplace/places/search', authenticate, validateQuery(searchPlacesSchema),
+    asyncHandler(async (req, res) => {
+      const places = await searchPlaces(req.query.q, req.user.id);
+      res.json({ data: { places } });
+    }));
+
+  app.post('/marketplace/places/autocomplete', authenticate, validateBody(autocompleteDestinationSchema),
+    asyncHandler(async (req, res) => {
+      const suggestions = await googleDestinationSearch.autocomplete(req.body, req.user.id);
+      res.set('Cache-Control', 'no-store').json({ data: { suggestions } });
+    }));
+
+  app.post('/marketplace/places/resolve', authenticate, validateBody(resolveDestinationSchema),
+    asyncHandler(async (req, res) => {
+      const place = await googleDestinationSearch.resolve(req.body, req.user.id);
+      res.set('Cache-Control', 'no-store').json({ data: { place } });
+    }));
+
+  app.post('/marketplace/discovery/google', isSeedInviteOnly() ? authenticate : optionalAuthenticate,
     validateBody(discoveryCandidatesSchema.fork(['south', 'west', 'north', 'east'], schema => schema.required())),
     asyncHandler(marketplaceController.getGoogleDiscovery));
   const regional = require('../services/regionalParkingService');

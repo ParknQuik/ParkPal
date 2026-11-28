@@ -54,8 +54,14 @@ const mapDiscoveryReadPaths = new Set([
   '/api/marketplace/discovery/candidates',
 ]);
 
+const googleDestinationReadPaths = new Set([
+  '/v1/marketplace/places/autocomplete',
+  '/v1/marketplace/places/resolve',
+]);
+
 const isMapDiscoveryRead = (req) =>
-  ['GET', 'HEAD', 'OPTIONS'].includes(req.method) && mapDiscoveryReadPaths.has(req.path);
+  (['GET', 'HEAD', 'OPTIONS'].includes(req.method) && mapDiscoveryReadPaths.has(req.path)) ||
+  (req.method === 'POST' && googleDestinationReadPaths.has(req.path));
 
 const apiReadLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes

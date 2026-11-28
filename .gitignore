@@ -4,6 +4,7 @@ node_modules
 .env
 .env.local
 .env*.local
+.maps-sync-*/
 
 # Keep environment templates with placeholders (can be committed)
 # .env.example

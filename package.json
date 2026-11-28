@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "maps:check": "node scripts/maps-env.js check",
+    "maps:sync": "node scripts/maps-env.js sync",
     "contract:generate": "cd backend && node scripts/generate-api-contract.js",
     "contract:validate": "node scripts/validate-api-contract.js",
     "contract:test": "npm run contract:generate && npm run contract:validate",
