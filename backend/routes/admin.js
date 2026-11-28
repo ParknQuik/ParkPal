@@ -17,6 +17,19 @@ const {
  */
 module.exports = (app) => {
 
+app.get('/admin/extension-refunds', authenticate, requireAdmin, async (req, res, next) => {
+  try {
+    const prisma = require('../config/prisma');
+    const payments = await prisma.payment.findMany({
+      where: { refundStatus: { in: ['manual_review', 'pending', 'processing'] } },
+      select: { id: true, bookingId: true, transactionId: true, providerPaymentId: true,
+        refundStatus: true, refundProviderId: true, refundError: true, refundRequestedAt: true, refundLastAttemptAt: true },
+      orderBy: { refundRequestedAt: 'asc' }, take: 100,
+    });
+    res.json({ refunds: payments });
+  } catch (error) { next(error); }
+});
+
 app.post('/admin-invitations/accept', adminAccessController.acceptInvitation);
 app.get('/admin/access', authenticate, requirePlatformOwner, adminAccessController.list);
 app.post('/admin/access/invitations', authenticate, requirePlatformOwner, adminAccessController.invite);
