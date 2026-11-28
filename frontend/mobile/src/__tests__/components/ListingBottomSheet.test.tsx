@@ -3,20 +3,6 @@ import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { ListingBottomSheet } from '../../components/ListingBottomSheet';
 import * as Haptics from 'expo-haptics';
 
-jest.mock('@gorhom/bottom-sheet', () => {
-  const React = require('react');
-  const { View } = require('react-native');
-  return {
-    __esModule: true,
-    default: React.forwardRef(({ children, onChange }: any, ref: any) => {
-      React.useImperativeHandle(ref, () => ({ snapToIndex: jest.fn() }));
-      return <View testID="listing-bottom-sheet" onChange={onChange}>{children}</View>;
-    }),
-    BottomSheetView: View,
-    BottomSheetBackdrop: View,
-  };
-});
-
 jest.mock('expo-haptics', () => ({
   selectionAsync: jest.fn(),
 }));
@@ -39,7 +25,7 @@ jest.mock('react-native-safe-area-context', () => ({
 it('keeps sheet movement and closing working when selection haptics reject', async () => {
   (Haptics.selectionAsync as jest.Mock).mockRejectedValue(new Error('native haptics unavailable'));
   const onClose = jest.fn();
-  const { getByTestId, getByText } = await render(
+  const { getByLabelText, getByText, queryByText } = await render(
     <ListingBottomSheet
       listing={{ id: 1, title: 'Host Garage', pricePerHour: 50 }}
       zoneAvailability={null}
@@ -50,9 +36,11 @@ it('keeps sheet movement and closing working when selection haptics reject', asy
     />
   );
 
-  await fireEvent(getByTestId('listing-bottom-sheet'), 'onChange', 1);
+  expect(getByText('Host Garage')).toBeTruthy();
+  expect(queryByText('Book Now')).toBeNull();
+  await fireEvent.press(getByText('Expand preview'));
   expect(getByText('Book Now')).toBeTruthy();
   await waitFor(() => expect(Haptics.selectionAsync).toHaveBeenCalledTimes(1));
-  await fireEvent(getByTestId('listing-bottom-sheet'), 'onChange', -1);
+  await fireEvent.press(getByLabelText('Close preview'));
   expect(onClose).toHaveBeenCalledTimes(1);
 });

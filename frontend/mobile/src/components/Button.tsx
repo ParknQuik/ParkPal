@@ -9,9 +9,11 @@ import {
   Text,
   StyleSheet,
   ActivityIndicator,
+  View,
   ViewStyle,
   TextStyle,
 } from 'react-native';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { ButtonProps } from '../types';
 import { typography, spacing, borderRadius, shadows } from '../theme';
@@ -56,7 +58,7 @@ export const Button: React.FC<ButtonProps> = ({
     return { ...baseStyle, ...sizeStyles[size], ...shadowStyle };
   };
 
-  const getTextStyle = (): TextStyle => {
+  const getTextStyle = () => {
     const baseStyle: TextStyle = {
       ...typography.button,
       fontWeight: '600',
@@ -68,7 +70,7 @@ export const Button: React.FC<ButtonProps> = ({
       large: { fontSize: 18 },
     };
 
-    const variantStyles: Record<string, TextStyle> = {
+    const variantStyles = {
       primary: { color: colors.white },
       secondary: { color: colors.white },
       outline: { color: colors.primary },
@@ -78,6 +80,26 @@ export const Button: React.FC<ButtonProps> = ({
 
     return { ...baseStyle, ...sizeStyles[size], ...variantStyles[variant] };
   };
+
+  const textStyle = getTextStyle();
+  const label = (
+    <>
+      {icon && (
+        <View
+          style={styles.leadingIcon}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <MaterialCommunityIcons
+            name={icon as React.ComponentProps<typeof MaterialCommunityIcons>['name']}
+            size={20}
+            color={textStyle.color}
+          />
+        </View>
+      )}
+      <Text style={[textStyle, icon && styles.labelWithIcon]}>{title}</Text>
+    </>
+  );
 
   if (variant === 'gradient') {
     return (
@@ -97,11 +119,7 @@ export const Button: React.FC<ButtonProps> = ({
           end={{ x: 1, y: 0 }}
           style={[getButtonStyle(), disabled && styles.disabled]}
         >
-          {loading ? (
-            <ActivityIndicator color={colors.white} />
-          ) : (
-            <Text style={getTextStyle()}>{title}</Text>
-          )}
+          {loading ? <ActivityIndicator color={colors.white} /> : label}
         </LinearGradient>
       </TouchableOpacity>
     );
@@ -165,9 +183,7 @@ export const Button: React.FC<ButtonProps> = ({
         <ActivityIndicator
           color={variant === 'outline' ? colors.primary : colors.white}
         />
-      ) : (
-        <Text style={getTextStyle()}>{title}</Text>
-      )}
+      ) : label}
     </TouchableOpacity>
   );
 };
@@ -178,5 +194,12 @@ const styles = StyleSheet.create({
   },
   disabled: {
     opacity: 0.5,
+  },
+  leadingIcon: {
+    marginEnd: spacing.sm,
+  },
+  labelWithIcon: {
+    flexShrink: 1,
+    textAlign: 'center',
   },
 });

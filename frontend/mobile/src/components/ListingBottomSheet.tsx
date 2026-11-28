@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useMemo, useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -7,9 +7,10 @@ import {
   ScrollView,
   Linking,
   Platform,
+  PanResponder,
+  Pressable,
 } from 'react-native';
 import { Image } from 'expo-image';
-import BottomSheet, { BottomSheetView, BottomSheetBackdrop } from '@gorhom/bottom-sheet';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useTheme } from '../context/ThemeContext';
@@ -51,35 +52,28 @@ export const ListingBottomSheet: React.FC<ListingBottomSheetProps> = ({
   onQuickBook,
   onClose,
 }) => {
-  const bottomSheetRef = useRef<BottomSheet>(null);
   const insets = useSafeAreaInsets();
-  const [snapIndex, setSnapIndex] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const { colors } = useTheme();
-
-  const snapPoints = useMemo(() => ['18%', '55%'], []);
-
-  useEffect(() => {
-    if (listing) {
-      bottomSheetRef.current?.snapToIndex(0);
-    }
-  }, [listing]);
-
-  const handleSheetChanges = useCallback(
-    (index: number) => {
-      if (index === -1) {
-        onClose();
-      } else {
-        setSnapIndex(index);
-        void haptics.selection();
+  const expand = useCallback(() => {
+    setExpanded(true);
+    void haptics.selection();
+  }, []);
+  const handleGesture = useMemo(() => PanResponder.create({
+    onMoveShouldSetPanResponder: (_, { dx, dy }) => Math.abs(dy) > Math.max(8, Math.abs(dx)),
+    onPanResponderRelease: (_, { dy }) => {
+      if (dy < -24 && !expanded) expand();
+      if (dy > 24) {
+        if (expanded) setExpanded(false);
+        else onClose();
       }
     },
-    [onClose]
-  );
+  }), [expand, expanded, onClose]);
 
   const photoUri = listing?.photos?.[0] || 'https://via.placeholder.com/200';
   const title = listing?.title || listing?.address || 'Untitled';
   const distance = listing?.distance ? `${listing.distance.toFixed(1)} km away` : 'Nearby';
-  const rating = listing?.rating ? listing.rating.toFixed(1) : 'N/A';
+  const rating = typeof listing?.rating === 'number' ? listing.rating.toFixed(1) : 'N/A';
   const reviewCount = listing?.reviewCount || 0;
   const pricePerHour = listing?.pricePerHour != null ? `₱${listing.pricePerHour}` : '—';
   const amenities = listing?.amenities || [];
@@ -97,10 +91,15 @@ export const ListingBottomSheet: React.FC<ListingBottomSheetProps> = ({
     : null;
 
   const styles = useMemo(() => StyleSheet.create({
-    sheetContent: { flex: 1 },
-    handleIndicator: { backgroundColor: colors.border, width: 40, height: 4 },
-    background: { backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
-    collapsedContainer: { paddingHorizontal: 16, paddingBottom: 12 },
+    backdrop: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0, 0, 0, 0.25)' },
+    panel: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: colors.surface, borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden' },
+    expandedPanel: { height: '62%' },
+    panelHeader: { height: 44, alignItems: 'center', justifyContent: 'center' },
+    handleIndicator: { backgroundColor: colors.border, borderRadius: 2, width: 40, height: 4 },
+    closeButton: { position: 'absolute', right: 8, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    collapsedContainer: { paddingHorizontal: 16, paddingBottom: 6 },
+    expandButton: { minHeight: 44, alignSelf: 'flex-start', justifyContent: 'center' },
+    expandText: { color: colors.primary, fontSize: 14, fontWeight: '700' },
     collapsedHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
     collapsedTextContainer: { flex: 1, marginRight: 12 },
     collapsedTitle: { fontSize: 16, fontWeight: '700', color: colors.textPrimary },
@@ -191,17 +190,23 @@ export const ListingBottomSheet: React.FC<ListingBottomSheetProps> = ({
           </View>
         ) : (
           <View style={styles.previewBadge} accessible accessibilityLabel="Preview parking candidate, not bookable">
-            <MaterialCommunityIcons name="map-marker-question" size={14} color={colors.textPrimary} />
             <Text style={styles.previewBadgeText}>Preview</Text>
           </View>
         )}
       </View>
+      <TouchableOpacity
+        onPress={expand}
+        style={styles.expandButton}
+        accessibilityRole="button"
+      >
+        <Text style={styles.expandText}>Expand preview</Text>
+      </TouchableOpacity>
     </View>
-  ), [title, rating, reviewCount, distance, pricePerHour, canBook, colors]);
+  ), [title, rating, reviewCount, distance, pricePerHour, canBook, colors, expand, styles]);
 
   const expandedContent = useMemo(() => {
     if (!listing) return null;
-    return (<ScrollView style={styles.expandedScrollView} showsVerticalScrollIndicator={false} removeClippedSubviews contentContainerStyle={[styles.expandedContent, { paddingBottom: insets.bottom + 16 }]}>
+    return (<ScrollView style={styles.expandedScrollView} showsVerticalScrollIndicator={false} contentContainerStyle={[styles.expandedContent, { paddingBottom: insets.bottom + 16 }]}>
       <Image source={{ uri: photoUri }} style={styles.expandedImage} contentFit="cover" transition={200} accessible accessibilityLabel={`Photo of ${title}`} accessibilityRole="image" />
       <View style={styles.expandedBody}>
         <View style={styles.titleRow}>
@@ -316,22 +321,22 @@ export const ListingBottomSheet: React.FC<ListingBottomSheetProps> = ({
   }, [photoUri, title, distance, rating, reviewCount, pricePerHour, amenities, zoneAvailability, occupancyPercentage, availableSlots, totalSlots, circlingTime, insets.bottom, onQuickBook, onDirections, onViewDetails, listing, canBook, isPreviewCandidate, crowdGuidance, colors]);
 
   return (
-    <BottomSheet
-      ref={bottomSheetRef}
-      index={listing ? 0 : -1}
-      snapPoints={snapPoints}
-      enablePanDownToClose
-      handleIndicatorStyle={styles.handleIndicator}
-      backgroundStyle={styles.background}
-      backdropComponent={(props) => (
-        <BottomSheetBackdrop {...props} disappearsOnIndex={-1} appearsOnIndex={0} opacity={0.3} pressBehavior="close" />
-      )}
-      onChange={handleSheetChanges}
-    >
-      <BottomSheetView style={styles.sheetContent}>
-        {snapIndex === 0 && collapsedContent}
-        {snapIndex === 1 && expandedContent}
-      </BottomSheetView>
-    </BottomSheet>
+    <>
+      <Pressable style={styles.backdrop} onPress={onClose} accessible={false} />
+      <View style={[styles.panel, expanded && styles.expandedPanel]} accessibilityViewIsModal>
+        <View style={styles.panelHeader} {...handleGesture.panHandlers}>
+          <View style={styles.handleIndicator} />
+          <TouchableOpacity
+            style={styles.closeButton}
+            onPress={onClose}
+            accessibilityRole="button"
+            accessibilityLabel="Close preview"
+          >
+            <MaterialCommunityIcons name="close" size={24} color={colors.textSecondary} />
+          </TouchableOpacity>
+        </View>
+        {expanded ? expandedContent : collapsedContent}
+      </View>
+    </>
   );
 };

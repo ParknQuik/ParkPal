@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -6,8 +6,9 @@ import {
   TouchableOpacity,
   TextInput,
   ScrollView,
-  FlatList,
+  SectionList,
   RefreshControl,
+  Keyboard,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
@@ -15,19 +16,23 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAppDispatch, useAppSelector } from '../store';
-import { searchListings, getMyBookings } from '../store/slices/marketplaceSlice';
+import { searchHomeListings, getMyBookings } from '../store/slices/marketplaceSlice';
 import { fetchBehaviorStatus } from '../store/slices/behaviorSlice';
 import { getCurrentLocation } from '../store/slices/locationSlice';
 import { typography, spacing, borderRadius } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
+import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { usePlaceSearch } from '../hooks/usePlaceSearch';
 import { haptics } from '../utils/haptics';
 import { accessibility } from '../utils/accessibility';
-import { useDebouncedCallback } from '../utils/performance';
 import { ListLoadingState, RetryableFailureState } from '../components/ListState';
 import { AccountStanding } from '../components/AccountStanding';
+import { FilterModal, type FilterConfig } from '../components/FilterModal';
+import { ParkingSearchResults, PlaceSearchAttribution } from '../components/ParkingSearchResults';
+import type { HourlyPriceRange } from '../components/HourlyPriceSlider';
 import { marketplaceAPI } from '../services/api';
-import type { MarketplaceListing, ParkingCandidateDiscoveryPin } from '../types';
+import type { MarketplaceListing, ParkingCandidateDiscoveryPin, PlaceSearchResult } from '../types';
 
 const getGreeting = (): string => {
   const hour = new Date().getHours();
@@ -54,6 +59,28 @@ type HomeParkingItem = HomeListingItem | HomeCandidateItem;
 type NearbyLocation = {
   latitude: number;
   longitude: number;
+};
+
+type HomeHostSearch = {
+  key: string;
+  listings: MarketplaceListing[];
+  loading: boolean;
+  error: string | null;
+};
+
+const EMPTY_LISTINGS: MarketplaceListing[] = [];
+
+const isValidHourlyPrice = (price: number) => Number.isFinite(price) && price >= 0 && price <= 10000;
+
+const getHourlyPriceRange = (listings: MarketplaceListing[]): HourlyPriceRange | null => {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const { pricePerHour } of listings) {
+    if (!isValidHourlyPrice(pricePerHour)) continue;
+    min = Math.min(min, pricePerHour);
+    max = Math.max(max, pricePerHour);
+  }
+  return min <= max ? { min, max } : null;
 };
 
 const getDistanceKm = (
@@ -94,31 +121,67 @@ const normalizeHomeCandidate = (
 });
 
 export const HomeDashboard: React.FC = () => {
-  const [searchQuery, setSearchQuery] = useState('');
+  const { isConnected } = useNetworkStatus();
+  const placeSearch = usePlaceSearch('google', isConnected);
+  const { query: searchQuery, close: closeSearch } = placeSearch;
+  const [selectedPlace, setSelectedPlace] = useState<PlaceSearchResult | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [filterModalVisible, setFilterModalVisible] = useState(false);
+  const [appliedFilters, setAppliedFilters] = useState<FilterConfig>({});
+  const [hostSearch, setHostSearch] = useState<HomeHostSearch | null>(null);
+  const [nearbyHostSearch, setNearbyHostSearch] = useState<HomeHostSearch | null>(null);
+  const [unfilteredPrices, setUnfilteredPrices] = useState<{
+    key: string;
+    range: HourlyPriceRange | 'failed' | null;
+  } | null>(null);
   const [candidateItems, setCandidateItems] = useState<HomeCandidateItem[]>([]);
   const [resolvedLocation, setResolvedLocation] = useState<NearbyLocation | null>(null);
   const [resolvingLocation, setResolvingLocation] = useState(false);
+  const hostRequest = useRef(0);
+  const candidateRequest = useRef(0);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previousSearchTerm = useRef('');
+  const isRefreshing = useRef(false);
   const navigation = useNavigation() as any;
   const dispatch = useAppDispatch();
   const { colors } = useTheme();
   const { user } = useAppSelector((state) => state.auth);
   const behaviorStatus = useAppSelector((state) => state.behavior.status);
   const { currentLocation } = useAppSelector((state) => state.location);
-  const { listings, bookings, filters, loading, error } = useAppSelector((state) => state.marketplace);
+  const bookings = useAppSelector((state) => state.marketplace.bookings);
   const userName = user?.name || 'Guest';
-  const nearbyLocation = currentLocation || resolvedLocation;
-  const homeParkingItems = useMemo<HomeParkingItem[]>(() => {
-    const listingItems = listings.map(normalizeHomeListing);
-    const candidates = [...candidateItems].sort(
-      (a, b) => (a.distance ?? Number.POSITIVE_INFINITY) - (b.distance ?? Number.POSITIVE_INFINITY)
-    );
-
-    return [...listingItems, ...candidates];
-  }, [listings, candidateItems]);
+  const nearbyLocation = selectedPlace || currentLocation || resolvedLocation;
+  const nearbyLatitude = nearbyLocation?.latitude;
+  const nearbyLongitude = nearbyLocation?.longitude;
+  const searchTerm = searchQuery.trim();
+  const placeId = selectedPlace?.id;
+  const unfilteredSearchKey = JSON.stringify([nearbyLatitude, nearbyLongitude, searchTerm, placeId]);
+  const searchKey = JSON.stringify([unfilteredSearchKey, appliedFilters]);
+  const baseSearchKey = JSON.stringify([nearbyLatitude, nearbyLongitude, placeId, appliedFilters]);
+  const currentHostSearch = hostSearch?.key === searchKey ? hostSearch : null;
+  const listings = currentHostSearch?.listings ?? EMPTY_LISTINGS;
+  const loading = currentHostSearch?.loading ?? true;
+  const error = currentHostSearch?.error;
+  const hostFiltersActive = appliedFilters.minPrice != null || appliedFilters.maxPrice != null
+    || Boolean(appliedFilters.slotTypes?.length || appliedFilters.amenities?.length || appliedFilters.availableNow);
+  const hasCurrentPrices = unfilteredPrices?.key === unfilteredSearchKey;
+  const homePriceRange = hasCurrentPrices ? (unfilteredPrices.range === 'failed' ? null : unfilteredPrices.range)
+    : !nearbyLocation || (!hostFiltersActive && error) ? null : 'loading';
+  const sortedCandidates = useMemo(() => [...candidateItems].sort(
+    (a, b) => (a.distance ?? Number.POSITIVE_INFINITY) - (b.distance ?? Number.POSITIVE_INFINITY)
+  ), [candidateItems]);
+  const homeParkingItems = useMemo(() => listings.map(normalizeHomeListing), [listings]);
+  const matchingListings = useMemo(() => {
+    if (!searchTerm) return [];
+    const needle = searchTerm.toLowerCase();
+    const previousNearby = nearbyHostSearch?.key === baseSearchKey ? nearbyHostSearch.listings : EMPTY_LISTINGS;
+    const results = !loading && !error ? listings : previousNearby.filter((listing) =>
+      `${listing.title} ${listing.address}`.toLowerCase().includes(needle));
+    return results.filter((listing) => listing.status === 'available'
+      || (listing.status == null && listing.availability)).slice(0, 5);
+  }, [baseSearchKey, error, listings, loading, nearbyHostSearch, searchTerm]);
   const needsLocation = !nearbyLocation && !resolvingLocation;
-  const showInitialLoading = (resolvingLocation || loading) && !needsLocation && !refreshing && homeParkingItems.length === 0;
-  const showInitialFailure = Boolean(error) && homeParkingItems.length === 0;
+  const showInitialLoading = isConnected && (resolvingLocation || loading) && !needsLocation && !refreshing && listings.length === 0;
   // Force re-render when user is updated (for profile image changes)
   const [, forceUpdate] = useState(0);
 
@@ -130,24 +193,84 @@ export const HomeDashboard: React.FC = () => {
   const statusBarStyle = useStatusBarStyle();
 
   const fetchDiscoveryCandidates = useCallback(async (lat: number, lon: number) => {
+    const request = ++candidateRequest.current;
     try {
       const response = await marketplaceAPI.getDiscoveryCandidates({ lat, lon, radius: 3 });
       const origin = { latitude: lat, longitude: lon };
       const candidates = (response.data?.data || []).map((candidate) =>
         normalizeHomeCandidate(candidate, origin)
       );
-      setCandidateItems(candidates);
+      if (request === candidateRequest.current) setCandidateItems(candidates);
     } catch {
-      setCandidateItems([]);
+      if (request === candidateRequest.current) setCandidateItems([]);
     }
   }, []);
 
-  const resolveNearbyLocation = useCallback(async (): Promise<NearbyLocation | null> => {
-    if (currentLocation) {
-      setResolvedLocation(currentLocation);
-      return currentLocation;
+  const fetchHostListings = useCallback(async (location?: NearbyLocation, forceRefresh = false) => {
+    const request = ++hostRequest.current;
+    setHostSearch((previous) => ({
+      key: searchKey,
+      listings: previous?.key === searchKey ? previous.listings : EMPTY_LISTINGS,
+      loading: true,
+      error: null,
+    }));
+    const { minPrice, maxPrice, slotTypes, amenities, availableNow } = appliedFilters;
+    try {
+      const results = await dispatch(searchHomeListings({
+        ...(location ? { latitude: location.latitude, longitude: location.longitude, radius: 3 } : {}),
+        ...((placeId || searchTerm || availableNow) ? { status: 'available' } : {}),
+        ...(searchTerm ? { q: searchTerm } : {}),
+        ...(minPrice != null ? { minPrice } : {}),
+        ...(maxPrice != null ? { maxPrice } : {}),
+        ...(slotTypes?.length ? { slotType: slotTypes[0] } : {}),
+        ...(amenities?.length ? { amenities } : {}),
+        ...(forceRefresh ? { forceRefresh: true } : {}),
+      })).unwrap();
+      if (request !== hostRequest.current) return;
+      if (!hostFiltersActive) {
+        setUnfilteredPrices({ key: unfilteredSearchKey, range: getHourlyPriceRange(results) });
+      }
+      // The API's radius fallback can return rows without the requested amenities.
+      const hasPriceBounds = minPrice != null || maxPrice != null;
+      const matchingListings = results.filter(({ pricePerHour, amenities: listingAmenities }: MarketplaceListing) =>
+        (!hasPriceBounds || (
+          isValidHourlyPrice(pricePerHour)
+          && (minPrice == null || pricePerHour >= minPrice)
+          && (maxPrice == null || pricePerHour <= maxPrice)
+        ))
+        && (!amenities?.length || amenities.every((amenity) => listingAmenities.includes(amenity)))
+      );
+      const result = { key: searchKey, listings: matchingListings, loading: false, error: null };
+      setHostSearch(result);
+      if (!searchTerm) setNearbyHostSearch({ ...result, key: baseSearchKey });
+    } catch (failure) {
+      if (request !== hostRequest.current) return;
+      setHostSearch((previous) => ({
+        key: searchKey,
+        listings: previous?.key === searchKey ? previous.listings : EMPTY_LISTINGS,
+        loading: false,
+        error: (failure as { message?: string })?.message || 'Failed to search listings',
+      }));
     }
+  }, [appliedFilters, baseSearchKey, dispatch, hostFiltersActive, placeId, searchKey, searchTerm, unfilteredSearchKey]);
 
+  useEffect(() => {
+    if (!filterModalVisible || !hostFiltersActive || hasCurrentPrices || nearbyLatitude == null || nearbyLongitude == null) return;
+    let active = true;
+    const updatePrices = (range: HourlyPriceRange | 'failed' | null) => {
+      if (active) setUnfilteredPrices({ key: unfilteredSearchKey, range });
+    };
+    void dispatch(searchHomeListings({
+      latitude: nearbyLatitude,
+      longitude: nearbyLongitude,
+      radius: 3,
+      ...((placeId || searchTerm) ? { status: 'available' } : {}),
+      ...(searchTerm ? { q: searchTerm } : {}),
+    })).unwrap().then((results) => updatePrices(getHourlyPriceRange(results))).catch(() => updatePrices('failed'));
+    return () => { active = false; };
+  }, [dispatch, filterModalVisible, hasCurrentPrices, hostFiltersActive, nearbyLatitude, nearbyLongitude, placeId, searchTerm, unfilteredSearchKey]);
+
+  const resolveNearbyLocation = useCallback(async (): Promise<NearbyLocation | null> => {
     try {
       setResolvingLocation(true);
       const result = await dispatch(getCurrentLocation()).unwrap();
@@ -159,104 +282,113 @@ export const HomeDashboard: React.FC = () => {
       return location;
     } catch {
       setResolvedLocation(null);
-      setCandidateItems([]);
       return null;
     } finally {
       setResolvingLocation(false);
     }
-  }, [currentLocation, dispatch]);
+  }, [dispatch]);
 
   useEffect(() => {
-    const init = async () => {
-      const location = await resolveNearbyLocation();
-      if (location) {
-        dispatch(searchListings({ latitude: location.latitude, longitude: location.longitude, radius: 3 }));
-        fetchDiscoveryCandidates(location.latitude, location.longitude);
-      }
-      if (user?.id) {
-        dispatch(getMyBookings());
-      }
+    if (!currentLocation) void resolveNearbyLocation();
+  }, [currentLocation, resolveNearbyLocation]);
+
+  useEffect(() => {
+    if (user?.id) dispatch(getMyBookings());
+  }, [dispatch, user?.id]);
+
+  useEffect(() => {
+    setCandidateItems([]);
+    if (nearbyLatitude == null || nearbyLongitude == null) return;
+    void fetchDiscoveryCandidates(nearbyLatitude, nearbyLongitude);
+    return () => { candidateRequest.current += 1; };
+  }, [fetchDiscoveryCandidates, nearbyLatitude, nearbyLongitude]);
+
+  const cancelPendingSearch = useCallback(() => {
+    if (searchTimer.current !== null) {
+      clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+    hostRequest.current += 1;
+  }, []);
+
+  useEffect(() => {
+    if (!searchTerm && (nearbyLatitude == null || nearbyLongitude == null)) return;
+    if (!isConnected) return;
+    const shouldDebounce = searchTerm && searchTerm !== previousSearchTerm.current;
+    previousSearchTerm.current = searchTerm;
+    const search = () => {
+      searchTimer.current = null;
+      const location = nearbyLatitude != null && nearbyLongitude != null
+        ? { latitude: nearbyLatitude, longitude: nearbyLongitude }
+        : undefined;
+      void fetchHostListings(location);
     };
-    init();
-  }, [dispatch, fetchDiscoveryCandidates, resolveNearbyLocation, user?.id]);
+    if (shouldDebounce) {
+      searchTimer.current = setTimeout(search, 500);
+    } else {
+      search();
+    }
+    return cancelPendingSearch;
+  }, [cancelPendingSearch, fetchHostListings, isConnected, nearbyLatitude, nearbyLongitude, searchTerm]);
 
   useFocusEffect(
     useCallback(() => {
       if (user?.id) {
         dispatch(fetchBehaviorStatus());
       }
-    }, [dispatch, user?.id])
+      return closeSearch;
+    }, [closeSearch, dispatch, user?.id])
   );
 
   const fetchData = useCallback(async () => {
-    try {
-      const location = await resolveNearbyLocation();
-      if (location) {
-        await Promise.allSettled([
-          dispatch(searchListings({ latitude: location.latitude, longitude: location.longitude, radius: 3 })).unwrap(),
-          fetchDiscoveryCandidates(location.latitude, location.longitude),
-        ]);
-      }
-      if (user?.id) {
-        await Promise.allSettled([
-          dispatch(getMyBookings()).unwrap(),
-          dispatch(fetchBehaviorStatus()).unwrap(),
-        ]);
-      }
-    } catch (err) {
-      // silently handle error
+    const fetches: Promise<unknown>[] = [];
+    if (nearbyLatitude != null && nearbyLongitude != null) {
+      cancelPendingSearch();
+      fetches.push(fetchHostListings({ latitude: nearbyLatitude, longitude: nearbyLongitude }, true));
+      fetches.push(fetchDiscoveryCandidates(nearbyLatitude, nearbyLongitude));
+    } else {
+      fetches.push(resolveNearbyLocation());
     }
-  }, [dispatch, fetchDiscoveryCandidates, resolveNearbyLocation, user?.id]);
+    if (user?.id) fetches.push(dispatch(getMyBookings()), dispatch(fetchBehaviorStatus()));
+    await Promise.allSettled(fetches);
+  }, [cancelPendingSearch, dispatch, fetchDiscoveryCandidates, fetchHostListings, nearbyLatitude, nearbyLongitude, resolveNearbyLocation, user?.id]);
 
   const handleRefresh = useCallback(() => {
-    if (refreshing) return;
-    setSearchQuery(''); // Clear search query on refresh
+    if (isRefreshing.current) return;
+    isRefreshing.current = true;
     setRefreshing(true);
-    const refresh = async () => {
-      const fetches: Promise<any>[] = [];
-      const location = await resolveNearbyLocation();
-      if (location) {
-        fetches.push(dispatch(searchListings({ latitude: location.latitude, longitude: location.longitude, radius: 3 })));
-        fetches.push(fetchDiscoveryCandidates(location.latitude, location.longitude));
-      }
-      if (user?.id) {
-        fetches.push(dispatch(getMyBookings()));
-        fetches.push(dispatch(fetchBehaviorStatus()));
-      }
-      await Promise.allSettled(fetches);
-    };
-    refresh().finally(() => {
+    void fetchData().finally(() => {
+      isRefreshing.current = false;
       setRefreshing(false);
     });
-  }, [dispatch, fetchDiscoveryCandidates, resolveNearbyLocation, user?.id, refreshing]);
-
-  const debouncedSearch = useDebouncedCallback((query: string) => {
-    if (nearbyLocation && query.trim()) {
-      dispatch(
-        searchListings({
-          q: query.trim(),
-          latitude: nearbyLocation.latitude,
-          longitude: nearbyLocation.longitude,
-          radius: 3,
-          sortBy: filters.sortBy,
-        })
-      );
-      fetchDiscoveryCandidates(nearbyLocation.latitude, nearbyLocation.longitude);
-    } else if (!query.trim() && nearbyLocation) {
-      dispatch(searchListings({ latitude: nearbyLocation.latitude, longitude: nearbyLocation.longitude, radius: 3 }));
-      fetchDiscoveryCandidates(nearbyLocation.latitude, nearbyLocation.longitude);
-    }
-  }, 500);
-
-  const handleSearch = useCallback((query: string) => {
-    setSearchQuery(query);
-    debouncedSearch(query);
-  }, [debouncedSearch]);
+  }, [fetchData]);
 
   const handleSpotPress = useCallback(async (listingId: string) => {
     await haptics.light();
     navigation.navigate('ParkingDetail', { spotId: listingId });
   }, [navigation]);
+
+  const handlePlaceSelection = (place: PlaceSearchResult) => {
+    cancelPendingSearch();
+    placeSearch.change('');
+    closeSearch();
+    Keyboard.dismiss();
+    setSelectedPlace(place);
+  };
+
+  const handleNearMe = () => {
+    placeSearch.change('');
+    closeSearch();
+    Keyboard.dismiss();
+    setSelectedPlace(null);
+    void resolveNearbyLocation();
+  };
+
+  const parkingNotice = !searchTerm ? undefined
+    : !isConnected ? 'Parking search needs an internet connection.'
+    : loading ? 'Finding parking…'
+    : error ? 'Unable to load parking. Please try again.'
+    : 'No available parking matches your search.';
 
   const handleCandidatePress = useCallback(async (candidate: HomeCandidateItem) => {
     await haptics.light();
@@ -264,6 +396,7 @@ export const HomeDashboard: React.FC = () => {
       candidateId: candidate.id,
       latitude: candidate.latitude,
       longitude: candidate.longitude,
+      focusRequestId: Date.now(),
     });
   }, [navigation]);
 
@@ -298,13 +431,23 @@ export const HomeDashboard: React.FC = () => {
       backgroundColor: colors.background,
     },
     greetingHeader: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing.sm,
       paddingHorizontal: spacing.xl,
       paddingTop: spacing.sm,
       paddingBottom: spacing.sm,
       marginBottom: spacing.md,
     },
     greetingLeft: {
+      flex: 1,
       gap: spacing.sm,
+    },
+    walkInScanButton: {
+      width: 48,
+      height: 48,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     greetingBrandRow: {
       flexDirection: 'row',
@@ -395,7 +538,13 @@ export const HomeDashboard: React.FC = () => {
     greetingContainer: {
       marginTop: spacing.xs,
       paddingHorizontal: spacing.xl,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
     },
+    greetingArea: { flex: 1 },
+    nearMe: { minHeight: 48, justifyContent: 'center', paddingHorizontal: spacing.sm },
+    nearMeLabel: { color: colors.primary, ...typography.body },
     greeting: {
       ...typography.h2,
        color: colors.textPrimary,
@@ -437,6 +586,8 @@ export const HomeDashboard: React.FC = () => {
       color: colors.textPrimary,
     },
     filterButton: {
+      minWidth: 48,
+      minHeight: 48,
       padding: spacing.sm + 2,
       borderRadius: borderRadius.lg,
       backgroundColor: colors.primary,
@@ -665,7 +816,9 @@ export const HomeDashboard: React.FC = () => {
     <SafeAreaView style={styles.container} edges={['top']}>
       <StatusBar style={statusBarStyle} />
       <ScrollView
+        testID="home-dashboard-scroll"
         style={styles.content}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.contentContainer}
         refreshControl={
@@ -694,6 +847,14 @@ export const HomeDashboard: React.FC = () => {
               <Text style={styles.greetingSubtitle}>Find your perfect parking spot</Text>
             </View>
           </View>
+          <TouchableOpacity
+            style={styles.walkInScanButton}
+            accessibilityRole="button"
+            accessibilityLabel="Scan parking QR code"
+            onPress={() => navigation.navigate('QRScanner', { mode: 'walkin' })}
+          >
+            <MaterialCommunityIcons name="qrcode-scan" size={24} color={colors.primaryDark} />
+          </TouchableOpacity>
         </View>
 
         <View style={styles.searchContainer}>
@@ -701,20 +862,68 @@ export const HomeDashboard: React.FC = () => {
             <MaterialCommunityIcons name="magnify" size={20} color="#94a3b8" style={styles.searchIcon} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Search for parking nearby..."
-              placeholderTextColor="#94a3b8"
+              placeholder="Search places or parking"
+              placeholderTextColor={colors.textSecondary}
               value={searchQuery}
-              onChangeText={handleSearch}
-              {...accessibility.textInput('Search parking')}
+              onChangeText={placeSearch.change}
+              onFocus={placeSearch.openSearch}
+              returnKeyType="search"
+              onSubmitEditing={(event) => { void placeSearch.submit(event.nativeEvent.text); }}
+              {...accessibility.textInput('Search places or parking')}
             />
-            <TouchableOpacity style={styles.filterButton} onPress={() => {}}>
+            {!!searchQuery && (
+              <TouchableOpacity
+                style={styles.nearMe}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+                onPress={() => { placeSearch.change(''); closeSearch(); Keyboard.dismiss(); }}
+              >
+                <MaterialCommunityIcons name="close-circle" size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              style={styles.filterButton}
+              onPress={() => {
+                closeSearch();
+                Keyboard.dismiss();
+                setFilterModalVisible(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Filter parking"
+              accessibilityState={{ selected: hostFiltersActive }}
+            >
               <MaterialCommunityIcons name="tune" size={20} color={colors.white} style={styles.filterIcon} />
             </TouchableOpacity>
           </View>
+          {placeSearch.open && (
+            <ParkingSearchResults
+              provider="google"
+              places={placeSearch.places}
+              placeNotice={placeSearch.notice}
+              parkingNotice={parkingNotice}
+              listings={matchingListings}
+              onPlacePress={(place) => { void placeSearch.select(place, handlePlaceSelection); }}
+              onListingPress={(listing) => {
+                closeSearch();
+                Keyboard.dismiss();
+                void handleSpotPress(String(listing.id));
+              }}
+            />
+          )}
         </View>
 
         <View style={styles.greetingContainer}>
-          <Text style={styles.greeting}>Parking near {nearbyLocation ? 'you' : 'your area'}</Text>
+          <View style={styles.greetingArea}>
+            <Text accessibilityLiveRegion="polite" style={styles.greeting}>
+              Parking near {selectedPlace?.label || (nearbyLocation ? 'you' : 'your area')}
+            </Text>
+            {selectedPlace && <PlaceSearchAttribution provider="google" attributions={selectedPlace.attributions} />}
+          </View>
+          {selectedPlace && (
+            <TouchableOpacity accessibilityRole="button" style={styles.nearMe} onPress={handleNearMe}>
+              <Text style={styles.nearMeLabel}>Near me</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         <View style={styles.statsGrid}>
@@ -737,7 +946,7 @@ export const HomeDashboard: React.FC = () => {
               <MaterialCommunityIcons name="map-marker-outline" size={24} color={colors.accent} />
             </View>
             <Text style={styles.statLabel}>Nearby</Text>
-            <Text style={styles.statValue}>{homeParkingItems.length}</Text>
+            <Text style={styles.statValue}>{listings.length + sortedCandidates.length}</Text>
           </View>
         </View>
 
@@ -759,30 +968,21 @@ export const HomeDashboard: React.FC = () => {
             <MaterialCommunityIcons name="map-marker-question-outline" size={48} color={colors.textSecondary} style={styles.emptyIcon} />
             <Text style={styles.emptyText}>Enable location or search an area to find nearby parking.</Text>
           </View>
-        ) : showInitialLoading ? (
-          <View style={styles.parkingList}>
-            <ListLoadingState
-              variant="parking"
-              accessibilityLabel="Loading nearby parking"
-              testID="home-parking-loading-skeleton"
-            />
-          </View>
-        ) : showInitialFailure ? (
-          <View style={styles.parkingList}>
-            <RetryableFailureState
-              title="Unable to load parking spots"
-              message={error || 'Something went wrong while loading nearby parking. Please try again.'}
-              retryLabel="Retry loading parking spots"
-              onRetry={fetchData}
-              testID="home-parking-failure"
-            />
-          </View>
         ) : (
-          <FlatList
-            data={homeParkingItems}
+          <SectionList<HomeParkingItem>
+            sections={[
+              { key: 'nearby', data: homeParkingItems },
+              ...(sortedCandidates.length
+                ? [{ key: 'guidance', title: 'Commercial parking guidance', data: sortedCandidates }]
+                : []),
+            ]}
             scrollEnabled={false}
             nestedScrollEnabled={true}
+            stickySectionHeadersEnabled={false}
             keyExtractor={(item) => `${item.kind}-${item.id}`}
+            renderSectionHeader={({ section }) => section.title
+              ? <Text accessibilityRole="header" style={[styles.sectionTitle, { marginVertical: spacing.md }]}>{section.title}</Text>
+              : null}
             renderItem={({ item: parking }) => (
               <TouchableOpacity
                 style={[
@@ -876,8 +1076,26 @@ export const HomeDashboard: React.FC = () => {
             contentContainerStyle={styles.parkingList}
             ItemSeparatorComponent={() => <View style={{ height: spacing.md }} />}
             showsVerticalScrollIndicator={false}
-            ListEmptyComponent={
-              !loading && homeParkingItems.length === 0 && error === null ? (
+            ListHeaderComponent={
+              !isConnected ? (
+                <Text accessibilityLiveRegion="polite" style={styles.emptyText}>
+                  {listings.length ? 'Offline — showing the last loaded parking.' : 'Parking search needs an internet connection.'}
+                </Text>
+              ) : showInitialLoading ? (
+                <ListLoadingState
+                  variant="parking"
+                  accessibilityLabel="Loading nearby parking"
+                  testID="home-parking-loading-skeleton"
+                />
+              ) : error ? (
+                <RetryableFailureState
+                  title="Unable to load parking spots"
+                  message={error}
+                  retryLabel="Retry loading parking spots"
+                  onRetry={fetchData}
+                  testID="home-parking-failure"
+                />
+              ) : !loading && homeParkingItems.length === 0 ? (
                 <View style={styles.emptyContainer}>
                   <MaterialCommunityIcons
                     name="map-marker-off-outline"
@@ -885,13 +1103,27 @@ export const HomeDashboard: React.FC = () => {
                     color={colors.textSecondary}
                     style={{ marginBottom: spacing.md }}
                   />
-                  <Text style={styles.emptyText}>No parking spots found nearby</Text>
+                  <Text style={styles.emptyText}>
+                    {hostFiltersActive ? 'No host spots match your filters' : 'No parking spots found nearby'}
+                  </Text>
                 </View>
               ) : undefined
             }
           />
         )}
       </ScrollView>
+      <FilterModal
+        visible={filterModalVisible}
+        onClose={() => {
+          setFilterModalVisible(false);
+          setUnfilteredPrices((previous) => previous?.range === 'failed' ? null : previous);
+        }}
+        onApply={setAppliedFilters}
+        initialFilters={appliedFilters}
+        homePriceRange={homePriceRange}
+        singleSlotType
+        showAvailability={false}
+      />
     </SafeAreaView>
   );
 };

@@ -150,7 +150,7 @@ export type RootStackParamList = {
 
 export type MainTabParamList = {
   Home: undefined;
-  Explore: { candidateId?: number; latitude?: number; longitude?: number; focusSpotId?: number | string } | undefined;
+  Explore: { candidateId?: number; latitude?: number; longitude?: number; focusSpotId?: number | string; focusRequestId?: number } | undefined;
   Map: { candidateId?: number; latitude?: number; longitude?: number; focusSpotId?: number | string } | undefined;
   MyBookings: undefined;
   Bookings: undefined;
@@ -267,6 +267,22 @@ export interface MarketplaceListing {
   distance?: number;
   availability: boolean;
   zoneId?: number;
+}
+
+export interface PlaceSuggestion {
+  id: string;
+  label: string;
+}
+
+export interface PlaceAttribution {
+  provider: string;
+  providerUri?: string;
+}
+
+export interface PlaceSearchResult extends PlaceSuggestion {
+  latitude: number;
+  longitude: number;
+  attributions?: PlaceAttribution[];
 }
 
 export interface ParkingCandidateDiscoveryPin {

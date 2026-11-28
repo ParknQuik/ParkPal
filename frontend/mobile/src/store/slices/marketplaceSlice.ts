@@ -8,6 +8,7 @@ import {
   SearchFilters,
 } from '../../types';
 import { marketplaceAPI } from '../../services/api';
+import type { QRCheckoutRequest } from '../../services/api';
 
 const initialState: MarketplaceState & { searchRequestId?: string } = {
   listings: [],
@@ -52,35 +53,37 @@ const getHostListingAvailability = (listing: any) => {
 const searchCache = new Map<string, { at: number; listings: any[] }>();
 const searchRequests = new Map<string, Promise<any[]>>();
 
-// Async thunks
-export const searchListings = createAsyncThunk(
-  'marketplace/searchListings',
-  async (params?: SearchFilters & { forceRefresh?: boolean }) => {
-    const { forceRefresh, ...input } = params || {};
-    const key = JSON.stringify(input);
-    const cached = searchCache.get(key);
-    if (!forceRefresh && cached && Date.now() - cached.at < 60000) return cached.listings;
-    const existing = searchRequests.get(key);
-    if (existing) return existing;
-    const request = (async () => {
+type ListingSearchParams = Omit<SearchFilters, 'amenities'> & {
+  amenities?: string[] | string;
+  slotType?: string;
+  status?: string;
+  forceRefresh?: boolean;
+};
+
+const fetchListings = async (params?: ListingSearchParams) => {
+  const { forceRefresh, ...input } = params || {};
+  const key = JSON.stringify(input);
+  const cached = searchCache.get(key);
+  if (!forceRefresh && cached && Date.now() - cached.at < 60000) return cached.listings;
+  const existing = searchRequests.get(key);
+  if (existing) return existing;
+
+  const request = (async () => {
     // Map frontend field names to backend API expected params
-    const { latitude, longitude, ...rest } = input;
+    const { latitude, longitude, amenities, ...rest } = input;
     const apiParams: Record<string, any> = { ...rest, ...(forceRefresh ? { refresh: true } : {}) };
     if (latitude !== undefined) apiParams.lat = latitude;
     if (longitude !== undefined) apiParams.lon = longitude;
-    ;
+    if (amenities) apiParams.amenities = Array.isArray(amenities) ? amenities.join(',') : amenities;
     const response = await marketplaceAPI.searchListings(apiParams);
-    ;
 
     // Handle v1 API response format: { data: [...], pagination: {...} }
     const listings = response.data?.data || response.data || [];
-    ;
-    ;
 
     // Transform API response to match mobile app interface
     const transformed = listings.map((listing: any) => ({
       id: listing.id,
-      title: listing.address, // Use address as title
+      title: listing.title || listing.address,
       description: listing.description || '',
       address: listing.address,
       latitude: listing.lat,
@@ -105,26 +108,23 @@ export const searchListings = createAsyncThunk(
       searchTruncated: response.data?.discovery?.truncated || false,
     }));
 
-    ;
-    ;
-    ;
-    if (transformed.length > 0) {
-      ;
-    }
-    if (transformed.length > 0) {
-      ;
-    }
-
     searchCache.delete(key);
     searchCache.set(key, { at: Date.now(), listings: transformed });
     while (searchCache.size > 8) searchCache.delete(searchCache.keys().next().value!);
     return transformed;
-    })();
-    searchRequests.set(key, request);
-    try { return await request; }
-    finally { if (searchRequests.get(key) === request) searchRequests.delete(key); }
+  })();
+  searchRequests.set(key, request);
+  try {
+    return await request;
+  } finally {
+    if (searchRequests.get(key) === request) searchRequests.delete(key);
   }
-);
+};
+
+export const searchListings = createAsyncThunk('marketplace/searchListings', fetchListings);
+
+// Home owns its results and request lifecycle independently of the map.
+export const searchHomeListings = createAsyncThunk('marketplace/searchHomeListings', fetchListings);
 
 export const getListingById = createAsyncThunk(
   'marketplace/getListingById',
@@ -261,7 +261,7 @@ export const qrCheckIn = createAsyncThunk(
 
 export const qrCheckOut = createAsyncThunk(
   'marketplace/qrCheckOut',
-  async (data: { sessionId: number }) => {
+  async (data: QRCheckoutRequest) => {
     const response = await marketplaceAPI.qrCheckOut(data);
     return response.data;
   }
@@ -325,6 +325,9 @@ export const getMyListings = createAsyncThunk(
       reviews: listing.reviews || [],
       distance: listing.distance,
       availability: getHostListingAvailability(listing),
+      pauseBlocked: listing.pauseBlocked,
+      pauseBlockedReason: listing.pauseBlockedReason,
+      activeWalkInSessions: listing.activeWalkInSessions || [],
       status: listing.status,
     }));
   }

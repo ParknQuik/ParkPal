@@ -12,6 +12,7 @@ import {
   ActivityIndicator,
   Linking,
   Platform,
+  UIManager,
 } from 'react-native';
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useNavigation, useRoute } from '@react-navigation/native';
@@ -24,16 +25,23 @@ import { fetchZoneAvailability } from '../store/slices/analyticsSlice';
 import { useTheme } from '../context/ThemeContext';
 import { analyticsService } from '../services/analytics';
 import { ListingBottomSheet } from '../components/ListingBottomSheet';
+import { ParkingSearchResults, PlaceSearchAttribution } from '../components/ParkingSearchResults';
 import { FilterModal, FilterConfig } from '../components/FilterModal';
 import { FilterChips, SortOption } from '../components/FilterChips';
 import { useSearchHistory } from '../hooks/useSearchHistory';
-import { useAutocomplete } from '../hooks/useAutocomplete';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { PLACE_LOADING_NOTICE, usePlaceSearch } from '../hooks/usePlaceSearch';
 import { clusterMarkers, ClusteredMarker } from '../utils/clusterMarkers';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { haptics } from '../utils/haptics';
-import type { ParkingCandidateDiscoveryPin } from '../types';
+import type { MarketplaceListing, ParkingCandidateDiscoveryPin, PlaceSearchResult } from '../types';
 import { getGoogleMapId } from '../utils/googleMapId';
+import { marketplaceAPI } from '../services/api';
+import { completedParkingIds, loadSavedParking, subscribeToSavedParking } from '../services/savedParking';
+
+type MapSelection = { key: string; instance: number; entity: any; host: boolean };
+type ParkingPinStatus = 'saved' | 'completed';
+type Region = { latitude: number; longitude: number; latitudeDelta: number; longitudeDelta: number };
 
 const { width, height } = Dimensions.get('window');
 
@@ -41,6 +49,26 @@ const CACHE_KEY = 'parkpal_cached_listings';
 const MAP_REFRESH_COOLDOWN_MS = 5000;
 const MAP_RATE_LIMIT_NOTICE = 'Map refreshes are busy. Showing the latest parking results we already have.';
 const LOCATION_UNAVAILABLE_NOTICE = 'Unable to resolve your GPS position. Enable location services or search an area.';
+const GPS_WAIT_MS = 5000;
+const LAST_FIX_MAX_AGE_MS = 300000;
+const REGION_TOLERANCE = 0.00001;
+const closeRegion = (latitude: number, longitude: number): Region =>
+  ({ latitude, longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 });
+
+const sameCenter = (a: Region, b: Region) => Math.abs(a.latitude - b.latitude) < REGION_TOLERANCE
+  && Math.abs(a.longitude - b.longitude) < REGION_TOLERANCE;
+
+const sameRegion = (a: Region, b: Region | null) => b !== null && sameCenter(a, b)
+  && Math.abs(a.latitudeDelta - b.latitudeDelta) < REGION_TOLERANCE
+  && Math.abs(a.longitudeDelta - b.longitudeDelta) < REGION_TOLERANCE;
+
+const hostPreview = (listing: any) => ({
+  ...listing,
+  latitude: listing.latitude ?? listing.lat,
+  longitude: listing.longitude ?? listing.lon,
+  pricePerHour: listing.pricePerHour ?? listing.price,
+});
+
 const NEUTRAL_REGION = {
   latitude: 0,
   longitude: 0,
@@ -100,36 +128,46 @@ const getDistanceKm = (
   return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
-const PriceMarker = React.memo(({ listing, selected, onPress, occupancyColor }: {
+const PriceMarker = React.memo(({ listing, selected, onPress, occupancyColor, parkingStatus }: {
   listing: any;
   selected: boolean;
   onPress: (id: any) => void;
   occupancyColor: string | null;
+  parkingStatus?: ParkingPinStatus;
 }) => {
   const [tracksChanges, setTracksChanges] = React.useState(true);
   useEffect(() => {
     setTracksChanges(true);
     const timer = setTimeout(() => setTracksChanges(false), 150);
     return () => clearTimeout(timer);
-  }, [selected, listing.pricePerHour, occupancyColor]);
+  }, [selected, listing.pricePerHour, occupancyColor, parkingStatus]);
   const price = listing.pricePerHour != null ? `₱${listing.pricePerHour}` : '₱—';
   const bg = selected ? '#075f43' : '#10b77f';
   const textColor = '#ffffff';
   const borderColor = selected ? '#ffffff' : '#075f43';
+  const statusLabel = parkingStatus === 'saved' ? ', saved parking'
+    : parkingStatus === 'completed' ? ', previously booked' : '';
+  const label = `${listing.title || listing.address}: bookable host space, ${price} per hour${statusLabel}${selected ? ', selected' : ''}`;
 
   return (
     <Marker
       coordinate={{ latitude: listing.latitude, longitude: listing.longitude }}
       onPress={() => onPress(listing.id)}
       tracksViewChanges={tracksChanges}
+      accessible
+      accessibilityLabel={label}
+      accessibilityRole="button"
       anchor={{ x: 0.5, y: 0.5 }}
     >
       <View
         accessible
-        accessibilityLabel={`${listing.title || listing.address}: bookable host space, ${price} per hour${selected ? ', selected' : ''}`}
+        accessibilityLabel={label}
         accessibilityRole="button"
         collapsable={false}
         style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
           backgroundColor: bg,
           borderWidth: selected ? 3 : 2,
           borderColor,
@@ -142,8 +180,15 @@ const PriceMarker = React.memo(({ listing, selected, onPress, occupancyColor }: 
           shadowRadius: 3,
           elevation: selected ? 6 : 4,
         }}
-        onLayout={() => setTracksChanges(false)}
       >
+        {parkingStatus && (
+          <MaterialCommunityIcons
+            name={parkingStatus === 'saved' ? 'bookmark' : 'history'}
+            size={15}
+            color={textColor}
+            accessible={false}
+          />
+        )}
         <Text
           style={{
             color: textColor,
@@ -272,44 +317,65 @@ const CandidateMarker = React.memo(({ candidate, selected, onPress }: {
 export const ExploreMap: React.FC = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const { latitude, longitude, focusSpotId, candidateId } = route.params || {};
+  const { latitude, longitude, focusSpotId, candidateId, focusRequestId } = route.params || {};
   const hasRouteLocation = typeof latitude === 'number' && typeof longitude === 'number';
   const dispatch = useAppDispatch();
   const { colors, isDark } = useTheme();
-  const googleMapId = getGoogleMapId();
+  const usesGoogleMaps = Platform.OS === 'android'
+    || (Platform.OS === 'ios' && UIManager.hasViewManagerConfig('AIRGoogleMap'));
+  const googleMapId = usesGoogleMaps ? getGoogleMapId() : undefined;
   const mapRef = useRef<MapView>(null);
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
+  const submitOnEndEditingRef = useRef(false);
+  const selectedPlaceRef = useRef<PlaceSearchResult | null>(null);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const regionChangeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const routeLocationHandledRef = useRef(false);
-  const initialCenterHandledRef = useRef(false);
   const hasFocusedRef = useRef(false);
-  const initializeMapCenterRef = useRef<() => void>(() => {});
-  const centerOnDeviceLocationRef = useRef<(preferFresh?: boolean, refreshLocal?: boolean) => void>(() => {});
-  const listingFetchesRef = useRef(new Map<string, Promise<void>>());
+  const centerOnDeviceLocationRef = useRef<(manual?: boolean) => void>(() => {});
+  const interactionRef = useRef(0);
+  const locationRunRef = useRef(0);
+  const appliedRouteRef = useRef<string | null>(null);
+  const pendingRouteSelectionRef = useRef<{ key: string; interaction: number } | null>(null);
+  const listingFetchesRef = useRef(new Map<string, Promise<any[]>>());
   const deviceLocationRequestRef = useRef<Promise<Location.LocationObject | null> | null>(null);
   const activeListingKeyRef = useRef("");
   const lastListingFetchRef = useRef<{ key: string; timestamp: number } | null>(null);
   const lastManualRefreshRef = useRef(-Infinity);
-  const [selectedMarker, setSelectedMarker] = useState<string | number | null>(null);
+  const [mapSelection, setSelection] = useState<MapSelection | null>(null);
+  const [savedParking, setSavedParking] = useState<{ accountId: string; ids: Set<string> } | null>(null);
+  const [completedParking, setCompletedParking] = useState<{ accountId: string; ids: Set<string> } | null>(null);
   const [nearbyResultsVisible, setNearbyResultsVisible] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
   const [locating, setLocating] = useState(false);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [submittedSearch, setSubmittedSearch] = useState({ query: '' });
+  const submittedQuery = submittedSearch.query;
+  const [selectedPlace, setSelectedPlace] = useState<PlaceSearchResult | null>(null);
   const [hasMovedMap, setHasMovedMap] = useState(false);
   const [filterModalVisible, setFilterModalVisible] = useState(false);
   const [activeFilters, setActiveFilters] = useState<FilterConfig>({});
   const [activeSort, setActiveSort] = useState<SortOption>(null);
-  const [isFocused, setIsFocused] = useState(false);
   const [zoneIndicatorVisible, setZoneIndicatorVisible] = useState(true);
   const [zoneOccupancyMap, setZoneOccupancyMap] = useState<Record<string, number>>({});
   const [zoneAvailabilityMap, setZoneAvailabilityMap] = useState<Record<string, any>>({});
   const [cachedListings, setCachedListings] = useState<any[]>([]);
+  const [loadingCached, setLoadingCached] = useState(false);
   const insets = useSafeAreaInsets();
-  const { history, addToHistory, clearHistory, removeFromHistory } = useSearchHistory();
+  const { history, addToHistory, removeFromHistory } = useSearchHistory();
   const { isConnected } = useNetworkStatus();
+  const placeProvider = usesGoogleMaps ? 'google' : 'geoapify';
+  const placeSearch = usePlaceSearch(placeProvider, isConnected);
+  const { query: searchQuery, queryRef: searchQueryRef, open: searchOpen, close: closePlaceSearch } = placeSearch;
+
+  const closeSearch = useCallback(() => {
+    submitOnEndEditingRef.current = false;
+    closePlaceSearch();
+    inputRef.current?.blur();
+  }, [closePlaceSearch]);
+
+  const updateSelectedPlace = useCallback((place: PlaceSearchResult | null) => {
+    selectedPlaceRef.current = place;
+    setSelectedPlace(place);
+  }, []);
 
   const [region, setRegion] = useState(hasRouteLocation ? {
     latitude,
@@ -318,21 +384,24 @@ export const ExploreMap: React.FC = () => {
     longitudeDelta: 0.01,
   } : NEUTRAL_REGION);
 
-  useEffect(() => {
-    routeLocationHandledRef.current = false;
-    initialCenterHandledRef.current = false;
-  }, [latitude, longitude, focusSpotId, candidateId]);
   const [locationReady, setLocationReady] = useState(hasRouteLocation);
   const [hasLocationContext, setHasLocationContext] = useState(hasRouteLocation);
-  const [mapReady, setMapReady] = useState(false);
-  const submittedRegionRef = useRef<any>(null);
-  const [submittedRegion, setSubmittedRegion] = useState<any>(hasRouteLocation ? region : null);
-  submittedRegionRef.current = submittedRegion;
-  const submitRegion = (next: typeof region) => {
+  const [submittedRegion, setSubmittedRegion] = useState<Region | null>(hasRouteLocation ? region : null);
+  const submittedRegionRef = useRef(submittedRegion);
+  const submittedCameraRegionRef = useRef(submittedRegion);
+  const settlingSubmittedCameraRef = useRef(false);
+  const submitRegion = useCallback((next: Region, moveToRegion = false) => {
+    if (regionChangeDebounceRef.current) clearTimeout(regionChangeDebounceRef.current);
     submittedRegionRef.current = next;
+    submittedCameraRegionRef.current = next;
+    settlingSubmittedCameraRef.current = moveToRegion;
     setSubmittedRegion(next);
-  };
-  const focusedCandidateRouteRef = useRef<string | null>(null);
+    setHasMovedMap(false);
+    if (moveToRegion) {
+      setRegion(next);
+      mapRef.current?.animateToRegion(next, 500);
+    }
+  }, []);
 
   const facilityDiscovery = useViewportDiscovery(hasLocationContext && submittedRegion ? {
     south: Math.max(-90, submittedRegion.latitude - submittedRegion.latitudeDelta / 2),
@@ -340,14 +409,38 @@ export const ExploreMap: React.FC = () => {
     north: Math.min(90, submittedRegion.latitude + submittedRegion.latitudeDelta / 2),
     east: submittedRegion.longitudeDelta >= 360 ? 180 : ((submittedRegion.longitude + submittedRegion.longitudeDelta / 2 + 540) % 360) - 180,
   } : null, isConnected);
-  const candidatePins = facilityDiscovery.pins;
+  const candidatePins = useMemo(
+    () => usesGoogleMaps
+      ? facilityDiscovery.pins
+      : facilityDiscovery.pins.filter((pin) => pin.source !== 'google_candidate'),
+    [facilityDiscovery.pins, usesGoogleMaps],
+  );
+  const facilityAttributions = [...new Set(candidatePins.map((pin) => pin.attribution).filter(Boolean))];
+  const localFacilityStatus = facilityDiscovery.status === 'loading'
+    ? 'Finding parking facilities…'
+    : facilityDiscovery.notice || (candidatePins.length === 0
+      ? 'No external parking facilities found in this area.'
+      : 'Facility guidance · not bookable');
+  const facilityStatus = usesGoogleMaps && facilityDiscovery.googleStatus === 'loading'
+    ? 'Finding more facilities…'
+    : (usesGoogleMaps && facilityDiscovery.googleNotice) || localFacilityStatus;
 
-  const { listings, loading } = useAppSelector((state) => state.marketplace);
+  const { listings: initialListings } = useAppSelector((state) => state.marketplace);
+  const [viewportListings, setViewportListings] = useState<any[] | null>(null);
+  const [unfilteredListings, setUnfilteredListings] = useState<{
+    area: Region; filters: FilterConfig; listings: MarketplaceListing[];
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const listings = viewportListings ?? initialListings;
+  const accountId = useAppSelector((state) => state.auth?.user?.id);
+  const accountKey = accountId == null ? null : String(accountId);
+  const accountKeyRef = useRef(accountKey);
+  accountKeyRef.current = accountKey;
+  const selection = mapSelection;
+  const selectedMarker = selection?.key;
+  const savedIds = savedParking?.accountId === accountKey ? savedParking.ids : undefined;
+  const completedIds = completedParking?.accountId === accountKey ? completedParking.ids : undefined;
   const { zoneAvailability, activeZoneId } = useAppSelector((state) => state.analytics);
-
-  const suggestions = useAutocomplete(searchQuery, listings);
-
-  const displayItems = searchQuery.trim() ? suggestions : history;
 
   const [analyticsZones, setAnalyticsZones] = useState<any[]>([]);
 
@@ -409,60 +502,22 @@ export const ExploreMap: React.FC = () => {
     }
   }, [currentZone]);
 
-  const selectedListing = selectedMarker !== null
-    ? (isConnected ? listings : cachedListings).find((l: any) => l.id === selectedMarker)
+  const currentFacility = selection && !selection.host
+    ? candidatePins.find((pin) => `candidate-${pin.id}` === selection.key)
     : null;
-  const selectedCandidate = typeof selectedMarker === 'string' && selectedMarker.startsWith('candidate-')
-    ? candidatePins.find((candidate) => `candidate-${candidate.id}` === selectedMarker)
-    : null;
-  const selectedAnalyticsZone = typeof selectedMarker === 'string' && selectedMarker.startsWith('zone-')
-    ? analyticsZones.find((zone) => `zone-${zone.id}` === selectedMarker)
-    : null;
-  const selectedMapEntity = selectedListing || (selectedCandidate ? {
-    ...selectedCandidate,
-    id: `candidate-${selectedCandidate.id}`,
-    description: '',
-    photos: [],
-    amenities: [],
-    rating: null,
-    reviewCount: 0,
-    distance: null,
-    pricePerHour: null,
-    canBook: false,
-    title: selectedCandidate.title,
-    address: selectedCandidate.address,
-  } : selectedAnalyticsZone ? {
-    ...selectedAnalyticsZone,
-    id: `zone-${selectedAnalyticsZone.id}`,
-    latitude: selectedAnalyticsZone.centroidLat,
-    longitude: selectedAnalyticsZone.centroidLon,
-    description: '',
-    photos: [],
-    amenities: [],
-    rating: null,
-    reviewCount: 0,
-    distance: getDistanceKm(region, {
-      latitude: selectedAnalyticsZone.centroidLat,
-      longitude: selectedAnalyticsZone.centroidLon,
-    }),
-    pricePerHour: selectedAnalyticsZone.pricePerHour,
-    canBook: false,
-    source: 'commercial_zone',
-    title: selectedAnalyticsZone.name,
-    address: selectedAnalyticsZone.address,
-  } : null);
+  const selectedMapEntity = selection?.host ? selection.entity : selection && {
+    ...selection.entity,
+    partnerAvailability: currentFacility?.partnerAvailability,
+  };
+  const selectedListing = selection?.host ? selectedMapEntity : null;
 
   useEffect(() => {
     if (selectedListing?.zoneId) {
       dispatch(fetchZoneAvailability(selectedListing.zoneId));
     }
-  }, [selectedListing?.zoneId]);
+  }, [dispatch, selectedListing?.zoneId]);
 
-  const selectedZoneAvail = selectedListing?.zoneId
-    ? zoneAvailability[selectedListing.zoneId]
-    : selectedAnalyticsZone
-      ? zoneAvailabilityMap[selectedAnalyticsZone.id]
-      : null;
+  const selectedZoneAvail = selectedListing?.zoneId ? zoneAvailability[selectedListing.zoneId] : null;
 
   const hasActiveFilters = Object.keys(activeFilters).length > 0;
 
@@ -474,22 +529,6 @@ export const ExploreMap: React.FC = () => {
   }, [zoneOccupancyMap]);
 
   const displayListings = isConnected ? listings : cachedListings;
-
-  useEffect(() => {
-    if (!candidateId || focusedCandidateRouteRef.current === `${candidateId}:${latitude}:${longitude}`) return;
-    const candidateMarkerId = `candidate-${candidateId}`;
-    const focusedCandidate = candidatePins.find((candidate) => String(candidate.id) === String(candidateId));
-    if (!focusedCandidate) return;
-
-    focusedCandidateRouteRef.current = `${candidateId}:${latitude}:${longitude}`;
-    setSelectedMarker(candidateMarkerId);
-    mapRef.current?.animateToRegion({
-      latitude: focusedCandidate.latitude,
-      longitude: focusedCandidate.longitude,
-      latitudeDelta: 0.01,
-      longitudeDelta: 0.01,
-    }, 500);
-  }, [candidateId, candidatePins, latitude, longitude]);
 
   const sortedListings = useMemo(() => {
     if (!activeSort || !displayListings.length) return displayListings;
@@ -516,6 +555,22 @@ export const ExploreMap: React.FC = () => {
     () => sortedListings.filter((listing: any) => listing.canBook !== false && listing.source !== 'google_candidate'),
     [sortedListings]
   );
+
+  const matchingListings = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return [];
+    const localListings = isConnected && unfilteredListings && sameRegion(unfilteredListings.area, submittedRegion)
+      && unfilteredListings.filters === activeFilters ? unfilteredListings.listings : [];
+    const matches = new Map<string, MarketplaceListing>();
+    for (const listing of [...bookableListings, ...localListings]) {
+      if (!(listing.status === 'available' || (listing.status == null && listing.availability))) continue;
+      if (!`${listing.title || ''} ${listing.address || ''}`.toLowerCase().includes(query)) continue;
+      const id = String(listing.id);
+      if (!matches.has(id)) matches.set(id, listing);
+      if (matches.size === 5) break;
+    }
+    return [...matches.values()];
+  }, [bookableListings, searchQuery, isConnected, submittedRegion, activeFilters, unfilteredListings]);
 
   const commercialZones = useMemo(() => {
     if (!isConnected || !hasLocationContext) return [];
@@ -544,8 +599,8 @@ export const ExploreMap: React.FC = () => {
   }, [region.latitude, region.longitude, region.latitudeDelta, region.longitudeDelta]);
 
   const clustered = useMemo(() => {
-    return clusterMarkers(sortedListings, region);
-  }, [sortedListings, regionKey]);
+    return clusterMarkers(bookableListings, region);
+  }, [bookableListings, regionKey]);
 
   const nearbySections = useMemo(() => {
     const sections = [
@@ -555,290 +610,312 @@ export const ExploreMap: React.FC = () => {
     return sections.filter((section) => section.data.length > 0);
   }, [bookableListings, commercialZones]);
 
-  const refreshMapData = useCallback(async (lat: number, lon: number, filters?: FilterConfig, force = false) => {
+  const refreshMapData = useCallback(async (filters: FilterConfig) => {
     const area = submittedRegionRef.current;
-    if (!area) return;
-    lat = area.latitude; lon = area.longitude;
-    const params: any = {
-      latitude: lat,
-      longitude: lon,
-      radius: 3,
-      south: Math.max(-90, area.latitude - area.latitudeDelta / 2),
-      north: Math.min(90, area.latitude + area.latitudeDelta / 2),
-      west: Math.max(-180, area.longitude - area.longitudeDelta / 2),
-      east: Math.min(180, area.longitude + area.longitudeDelta / 2),
-      forceRefresh: force,
-      ...(searchQuery ? { q: searchQuery } : {}),
+    if (!area && !submittedQuery) return;
+    const isDestinationSearch = selectedPlaceRef.current != null;
+    const params = {
+      ...(area && {
+        latitude: area.latitude,
+        longitude: area.longitude,
+        radius: 3,
+        south: Math.max(-90, area.latitude - area.latitudeDelta / 2),
+        north: Math.min(90, area.latitude + area.latitudeDelta / 2),
+        west: Math.max(-180, area.longitude - area.longitudeDelta / 2),
+        east: Math.min(180, area.longitude + area.longitudeDelta / 2),
+      }),
+      ...(submittedQuery ? { q: submittedQuery } : {}),
+      ...(filters.minPrice != null && { minPrice: filters.minPrice }),
+      ...(filters.maxPrice != null && { maxPrice: filters.maxPrice }),
+      ...(filters.slotTypes?.length && { slotType: filters.slotTypes.join(',') }),
+      ...(filters.amenities?.length && { amenities: filters.amenities }),
+      ...((isDestinationSearch || submittedQuery || filters.availableNow) && { status: 'available' }),
     };
 
-    if (filters) {
-      if (filters.minPrice != null) params.minPrice = filters.minPrice;
-      if (filters.maxPrice != null) params.maxPrice = filters.maxPrice;
-      if (filters.slotTypes?.length) params.slotType = filters.slotTypes.join(',');
-      if (filters.amenities?.length) params.amenities = filters.amenities.join(',');
-      if (filters.availableNow) params.status = 'available';
-    }
-
-    const requestKey = JSON.stringify(params);
-    activeListingKeyRef.current = requestKey;
-    const now = Date.now();
+    const key = JSON.stringify(params);
+    if (activeListingKeyRef.current === key && listingFetchesRef.current.has(key)) return;
+    activeListingKeyRef.current = key;
     const lastFetch = lastListingFetchRef.current;
-    const inFlight = listingFetchesRef.current.get(requestKey);
-
-    if (inFlight) {
-      return inFlight;
-    }
-
-    if (!force && lastFetch?.key === requestKey && now - lastFetch.timestamp < 60000) {
+    if (lastFetch?.key === key && Date.now() - lastFetch.timestamp < 60000) {
+      setLoading(false);
       return;
     }
 
-    const request = (async () => {
-      try {
-        setMapNotice(null);
-        const result = await dispatch(searchListings(params)).unwrap();
-        if (activeListingKeyRef.current !== requestKey) return;
-        lastListingFetchRef.current = { key: requestKey, timestamp: Date.now() };
-        if (result?.some((item: any) => item.searchTruncated)) setMapNotice("Zoom in to see more host spaces.");
+    let request = listingFetchesRef.current.get(key);
+    if (!request) {
+      request = dispatch(searchListings(params)).unwrap().finally(() => listingFetchesRef.current.delete(key));
+      listingFetchesRef.current.set(key, request);
+    }
 
-        if (Array.isArray(result)) {
-          try {
-            await AsyncStorage.setItem(CACHE_KEY, JSON.stringify({
-              listings: result,
-              timestamp: Date.now(),
-              lat,
-              lon,
-            }));
-          } catch (e) {
-            ;
-          }
+    setLoading(true);
+    setMapNotice(null);
+    const isCurrent = () => activeListingKeyRef.current === key && submittedRegionRef.current === area
+      && searchQueryRef.current.trim() === submittedQuery;
+    try {
+      const result = await request;
+      if (!isCurrent()) return;
+      lastListingFetchRef.current = { key, timestamp: Date.now() };
+      if (Array.isArray(result)) {
+        if (area && !submittedQuery) setUnfilteredListings({ area, filters, listings: result });
+        setViewportListings(result);
+        if (result.some((item) => item.searchTruncated)) setMapNotice('Zoom in to see more host spaces.');
+        if (area && !isDestinationSearch) {
+          void AsyncStorage.setItem(CACHE_KEY, JSON.stringify({
+            listings: result, timestamp: Date.now(), lat: area.latitude, lon: area.longitude,
+          })).catch(() => undefined);
         }
-      } catch (err) {
-        if (activeListingKeyRef.current !== requestKey) return;
-        if (isRateLimitError(err)) {
-          setMapNotice(MAP_RATE_LIMIT_NOTICE);
-        } else {
-          const error = err as any;
-          const message = error?.response?.data?.error
-            || error?.response?.data?.message
-            || error?.message
-            || (typeof err === 'string' ? err : null);
-          setMapNotice(message ? `Unable to load parking: ${message}` : 'Unable to load parking. Please try again.');
-        }
-      } finally {
-        listingFetchesRef.current.delete(requestKey);
       }
-    })();
-
-    listingFetchesRef.current.set(requestKey, request);
-    return request;
-  }, [dispatch, searchQuery]);
+    } catch (err) {
+      if (!isCurrent()) return;
+      if (isRateLimitError(err)) {
+        setMapNotice(MAP_RATE_LIMIT_NOTICE);
+      } else {
+        const error = err as any;
+        const message = error?.response?.data?.error || error?.response?.data?.message
+          || error?.message || (typeof err === 'string' ? err : null);
+        setMapNotice(message ? `Unable to load parking: ${message}` : 'Unable to load parking. Please try again.');
+      }
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  }, [dispatch, searchQueryRef, submittedQuery]);
 
   useEffect(() => {
-    if (!isConnected) {
-      const loadCached = async () => {
-        try {
-          const stored = await AsyncStorage.getItem(CACHE_KEY);
-          if (stored) {
-            const { listings: cached } = JSON.parse(stored);
-            setCachedListings(cached);
-          }
-        } catch (e) {
-          ;
-        }
-      };
-      loadCached();
-    }
+    if (isConnected) return;
+    let active = true;
+    setLoadingCached(true);
+    void AsyncStorage.getItem(CACHE_KEY).then((stored) => {
+      if (active && stored) {
+        const { listings: cached } = JSON.parse(stored);
+        if (Array.isArray(cached)) setCachedListings(cached);
+      }
+    }).catch(() => undefined).finally(() => {
+      if (active) setLoadingCached(false);
+    });
+    return () => { active = false; };
   }, [isConnected]);
 
   const handleApplyFilters = (filters: FilterConfig) => {
     if (!isConnected || !hasLocationContext) return;
     void haptics.light();
     setActiveFilters(filters);
-    refreshMapData(region.latitude, region.longitude, filters);
   };
 
-  const focusRouteLocation = useCallback(async () => {
-    if (!hasRouteLocation || routeLocationHandledRef.current) return;
-
-    routeLocationHandledRef.current = true;
-    const newRegion = {
-      latitude,
-      longitude,
-      latitudeDelta: 0.01,
-      longitudeDelta: 0.01,
-    };
-
-    setRegion(newRegion);
-    submitRegion(newRegion);
-    mapRef.current?.animateToRegion(newRegion, 500);
-    setHasLocationContext(true);
-    setMapNotice(null);
-
-    if (isConnected) {
-      await refreshMapData(latitude, longitude);
-    }
-
-    if (candidateId) {
-      setTimeout(() => setSelectedMarker(`candidate-${candidateId}`), 1000);
-    } else if (focusSpotId) {
-      setTimeout(() => setSelectedMarker(focusSpotId), 1000);
-    }
-    setLocationReady(true);
-  }, [refreshMapData, latitude, longitude, candidateId, focusSpotId, isConnected, hasRouteLocation]);
-
-  const resolveDeviceLocation = useCallback(async (preferFresh: boolean) => {
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== 'granted') return null;
-
-    let request = deviceLocationRequestRef.current;
-    if (!request) {
-      request = (async () => {
-        try {
-          if (!preferFresh) {
-            const lastKnown = await Location.getLastKnownPositionAsync({});
-            if (lastKnown) return lastKnown;
-          }
-
-          return await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          });
-        } catch (err) {
-          if (preferFresh) {
-            return Location.getLastKnownPositionAsync({});
-          }
-          throw err;
-        } finally {
-          if (deviceLocationRequestRef.current === request) {
-            deviceLocationRequestRef.current = null;
-          }
-        }
-      })();
-      deviceLocationRequestRef.current = request;
-    }
-    if (!preferFresh) {
-      const recent = await Location.getLastKnownPositionAsync({ maxAge: 30000 });
-      if (recent) return recent;
-    }
-
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        request,
-        new Promise<null>((resolve) => {
-          timeout = setTimeout(() => resolve(null), 5000);
-        }),
-      ]).then(async (location) => {
-        if (location) return location;
-        return Location.getLastKnownPositionAsync({ maxAge: 300000 });
-      });
-    } finally {
-      if (timeout) clearTimeout(timeout);
-    }
+  const moveCamera = useCallback((next: Region) => {
+    settlingSubmittedCameraRef.current = false;
+    setRegion(next);
+    mapRef.current?.animateToRegion(next, 500);
   }, []);
 
-  const centerOnDeviceLocation = useCallback(async (preferFresh = true, refreshLocal = false) => {
-    setLocating(true);
-    try {
-      const location = await resolveDeviceLocation(preferFresh);
-      const coords = getLocationCoords(location);
+  const routeKey = hasRouteLocation || focusSpotId != null || candidateId != null
+    ? JSON.stringify([latitude, longitude, focusSpotId, candidateId, focusRequestId])
+    : null;
 
-      if (!coords) {
-        setMapNotice(LOCATION_UNAVAILABLE_NOTICE);
-        return;
-      }
+  const applyRoute = useCallback(() => {
+    if (routeKey === appliedRouteRef.current) return;
+    appliedRouteRef.current = routeKey;
+    interactionRef.current += 1;
+    pendingRouteSelectionRef.current = routeKey ? { key: routeKey, interaction: interactionRef.current } : null;
 
-      const newRegion = {
-        latitude: coords.latitude,
-        longitude: coords.longitude,
-        latitudeDelta: 0.01,
-        longitudeDelta: 0.01,
-      };
-      setRegion(newRegion);
-      if (!submittedRegionRef.current) submitRegion(newRegion);
-      mapRef.current?.animateToRegion(newRegion, 500);
+    if (hasRouteLocation) {
+      updateSelectedPlace(null);
+      locationRunRef.current += 1;
+      const next = closeRegion(latitude, longitude);
+      submitRegion(next, true);
+      setHasLocationContext(true);
+      setLocationReady(true);
+      setLocating(false);
+      setMapNotice(null);
+    }
+  }, [routeKey, hasRouteLocation, latitude, longitude, submitRegion, updateSelectedPlace]);
+
+  const centerOnDeviceLocation = useCallback(async (manual = false) => {
+    const run = ++locationRunRef.current;
+    const interaction = interactionRef.current;
+    const isCurrent = () => run === locationRunRef.current && interaction === interactionRef.current;
+    let applied = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+
+    const apply = (fix: Location.LocationObject | null) => {
+      const coords = getLocationCoords(fix);
+      if (!coords || !isCurrent()) return;
+      const next = closeRegion(coords.latitude, coords.longitude);
+      applied = true;
+      updateSelectedPlace(null);
+      submitRegion(next, true);
       setHasLocationContext(true);
       setMapNotice(null);
+    };
 
-      if (isConnected && (!preferFresh || refreshLocal)) {
-        facilityDiscovery.revalidate();
-        await refreshMapData(coords.latitude, coords.longitude);
+    setLocating(true);
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (!isCurrent()) return;
+      if (status === 'granted') {
+        let request = deviceLocationRequestRef.current;
+        if (!request) {
+          request = Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+            .catch(() => null).finally(() => {
+              deviceLocationRequestRef.current = null;
+            });
+          deviceLocationRequestRef.current = request;
+        }
+        const freshResult = Promise.race([
+          request,
+          new Promise<null>((resolve) => {
+            timeout = setTimeout(() => resolve(null), GPS_WAIT_MS);
+          }),
+        ]);
+
+        let cachedFix: Location.LocationObject | null = null;
+        let waitingForGps = true;
+        void Location.getLastKnownPositionAsync({ maxAge: LAST_FIX_MAX_AGE_MS }).then((fix) => {
+          cachedFix = fix;
+          if (!manual && waitingForGps) apply(fix);
+        }).catch(() => undefined);
+        const fresh = await freshResult;
+        waitingForGps = false;
+        if (fresh) {
+          apply(fresh);
+        } else if (!applied) {
+          apply(cachedFix);
+        }
       }
+      if (!applied && isCurrent()) setMapNotice(LOCATION_UNAVAILABLE_NOTICE);
     } catch {
-      setMapNotice(LOCATION_UNAVAILABLE_NOTICE);
+      if (isCurrent()) setMapNotice(LOCATION_UNAVAILABLE_NOTICE);
     } finally {
-      setLocating(false);
-      setLocationReady(true);
+      if (timeout) clearTimeout(timeout);
+      if (run === locationRunRef.current) {
+        setLocating(false);
+        setLocationReady(true);
+      }
     }
-  }, [refreshMapData, isConnected, resolveDeviceLocation]);
+  }, [submitRegion, updateSelectedPlace]);
 
-  const initializeMapCenter = useCallback(async () => {
-    if (!mapReady || initialCenterHandledRef.current) return;
+  const applyRouteRef = useRef(applyRoute);
+  applyRouteRef.current = applyRoute;
+  centerOnDeviceLocationRef.current = centerOnDeviceLocation;
+  const routeContextRef = useRef({ routeKey, hasRouteLocation });
+  routeContextRef.current = { routeKey, hasRouteLocation };
 
-    initialCenterHandledRef.current = true;
-    if (hasRouteLocation) {
-      await focusRouteLocation();
+  useFocusEffect(useCallback(() => {
+    const context = routeContextRef.current;
+    const newRoute = context.routeKey !== appliedRouteRef.current;
+    if (newRoute) applyRouteRef.current();
+    if (!selectedPlaceRef.current && !(context.hasRouteLocation && (!hasFocusedRef.current || newRoute))) {
+      void centerOnDeviceLocationRef.current();
+    }
+    hasFocusedRef.current = true;
+    return () => {
+      locationRunRef.current += 1;
+      closeSearch();
+    };
+  }, [closeSearch]));
+
+  useEffect(applyRoute, [applyRoute]);
+
+  useEffect(() => {
+    const debounce = setTimeout(() => setSubmittedSearch({ query: searchQuery.trim() }), 400);
+    return () => clearTimeout(debounce);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!isConnected) return;
+    if (!hasLocationContext && !submittedQuery) {
+      activeListingKeyRef.current = '';
+      lastListingFetchRef.current = null;
+      setViewportListings(null);
+      setLoading(false);
       return;
     }
-
-    await centerOnDeviceLocation(false);
-  }, [centerOnDeviceLocation, focusRouteLocation, hasRouteLocation, mapReady]);
-
-  initializeMapCenterRef.current = initializeMapCenter;
-  centerOnDeviceLocationRef.current = centerOnDeviceLocation;
-
-  useFocusEffect(
-    useCallback(() => {
-      if (hasFocusedRef.current) {
-        centerOnDeviceLocationRef.current(true, true);
-      } else {
-        hasFocusedRef.current = true;
-        initializeMapCenterRef.current();
-      }
-    }, [])
-  );
-
-  useEffect(() => {
-    initializeMapCenter();
-  }, [initializeMapCenter]);
-
-  useEffect(() => {
-    if (!isConnected || !hasLocationContext) return;
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current);
-    }
-    searchDebounceRef.current = setTimeout(() => {
-      refreshMapData(region.latitude, region.longitude, activeFilters);
-    }, 400);
-    return () => {
-      if (searchDebounceRef.current) {
-        clearTimeout(searchDebounceRef.current);
-      }
-    };
-  }, [searchQuery, isConnected, hasLocationContext, refreshMapData, activeFilters, submittedRegion]);
+    void refreshMapData(activeFilters);
+  }, [isConnected, hasLocationContext, refreshMapData, activeFilters, submittedQuery, submittedRegion, submittedSearch]);
 
   const handleRecenter = useCallback(() => {
-    centerOnDeviceLocation(true);
-  }, [centerOnDeviceLocation]);
+    closeSearch();
+    interactionRef.current += 1;
+    void centerOnDeviceLocation(true);
+  }, [centerOnDeviceLocation, closeSearch]);
 
-  const handleMarkerPress = useCallback((markerId: string | number) => {
+  const selectParking = useCallback((entity: any, host: boolean) => {
+    closeSearch();
+    interactionRef.current += 1;
+    pendingRouteSelectionRef.current = null;
     void haptics.medium();
-    setSelectedMarker(markerId);
     resetZoneIndicatorTimer();
-    const listing = typeof markerId === 'string' && markerId.startsWith('candidate-')
-      ? candidatePins.find((candidate) => `candidate-${candidate.id}` === markerId)
-      : (isConnected ? listings : cachedListings).find((l: any) => l.id === markerId);
-    if (listing) {
-      const focusedRegion = {
-        latitude: listing.latitude,
-        longitude: listing.longitude,
-        latitudeDelta: 0.01,
-        longitudeDelta: 0.01,
-      };
-      setRegion(focusedRegion);
-      mapRef.current?.animateToRegion(focusedRegion, 500);
+    const key = host ? String(entity.id) : `candidate-${entity.id}`;
+    setSelection({
+      key,
+      instance: interactionRef.current,
+      host,
+      entity: host ? entity : { ...entity, id: key, photos: [], amenities: [], canBook: false },
+    });
+    if (Number.isFinite(entity.latitude) && Number.isFinite(entity.longitude)) {
+      moveCamera(closeRegion(entity.latitude, entity.longitude));
     }
-  }, [listings, cachedListings, candidatePins, isConnected, resetZoneIndicatorTimer]);
+  }, [closeSearch, moveCamera, resetZoneIndicatorTimer]);
+
+  const handleMarkerPress = useCallback((id: string | number) => {
+    const key = String(id);
+    if (key.startsWith('candidate-')) {
+      const facility = candidatePins.find((candidate) => `candidate-${candidate.id}` === key);
+      if (facility) selectParking(facility, false);
+    } else {
+      const listing = displayListings.find((item) => String(item.id) === key);
+      if (listing) selectParking(listing, true);
+    }
+  }, [candidatePins, displayListings, selectParking]);
+
+  useEffect(() => {
+    const pending = pendingRouteSelectionRef.current;
+    if (pending?.key !== routeKey || pending?.interaction !== interactionRef.current) return;
+    if (candidateId != null) handleMarkerPress(`candidate-${candidateId}`);
+    else if (focusSpotId != null) handleMarkerPress(focusSpotId);
+  }, [candidateId, focusSpotId, handleMarkerPress, routeKey]);
+
+  useEffect(() => {
+    const pending = pendingRouteSelectionRef.current;
+    if (!isConnected || candidateId != null || focusSpotId == null || pending?.key !== routeKey) return;
+    let active = true;
+    void marketplaceAPI.getListingById(Number(focusSpotId)).then((response) => {
+      const listing = response.data?.data ?? response.data;
+      if (active && pendingRouteSelectionRef.current === pending && pending.interaction === interactionRef.current
+        && String(listing?.id) === String(focusSpotId) && listing.isActive !== false) {
+        selectParking(hostPreview(listing), true);
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [candidateId, focusSpotId, isConnected, routeKey, selectParking]);
+
+  useFocusEffect(useCallback(() => {
+    if (!accountKey) return;
+    let active = true;
+    let changed = false;
+    const isCurrent = () => active && accountKeyRef.current === accountKey;
+    const updateSaved = (items: Awaited<ReturnType<typeof loadSavedParking>>) => {
+      if (isCurrent()) setSavedParking({ accountId: accountKey, ids: new Set(items.map(({ id }) => id)) });
+    };
+    const unsubscribe = subscribeToSavedParking(accountKey, (items) => {
+      changed = true;
+      updateSaved(items);
+    });
+    void loadSavedParking(accountKey).then((items) => {
+      if (!changed) updateSaved(items);
+    }).catch(() => undefined);
+    if (isConnected) {
+      void marketplaceAPI.getMyBookings().then((response) => {
+        const bookings = response.data?.data ?? response.data;
+        if (isCurrent() && Array.isArray(bookings)) {
+          setCompletedParking({ accountId: accountKey, ids: completedParkingIds(bookings) });
+        }
+      }).catch(() => undefined);
+    }
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [accountKey, isConnected]));
 
   const handleNearbyResultPress = useCallback((listing: any) => {
     setNearbyResultsVisible(false);
@@ -867,6 +944,7 @@ export const ExploreMap: React.FC = () => {
 
   const handleFilterPress = () => {
     if (!isConnected || !hasLocationContext) return;
+    closeSearch();
     setFilterModalVisible(true);
   };
 
@@ -874,67 +952,118 @@ export const ExploreMap: React.FC = () => {
     if (!isConnected || !hasLocationContext) return;
     void haptics.light();
     setActiveFilters({});
-    refreshMapData(region.latitude, region.longitude);
   };
 
   const handleSortChange = (sort: SortOption) => {
     setActiveSort(sort);
   };
 
-  const handleSuggestionPress = (suggestion: string) => {
-    if (!isConnected) return;
-    setSearchQuery(suggestion);
-    addToHistory(suggestion);
-    setIsFocused(false);
-    if (hasLocationContext) {
-      refreshMapData(region.latitude, region.longitude, activeFilters);
+  const submitPlaceSearch = (query: string) => {
+    const q = query.trim();
+    inputRef.current?.blur();
+    if (isConnected && placeProvider === 'geoapify' && q.length >= 2 && q.length <= 120) addToHistory(q);
+    void placeSearch.submit(query);
+  };
+
+  const handlePlaceSearchButton = () => {
+    if (inputRef.current?.isFocused()) {
+      submitOnEndEditingRef.current = true;
+      inputRef.current.blur();
+    } else {
+      void submitPlaceSearch(searchQueryRef.current);
     }
   };
 
-  const handleSubmitEditing = () => {
-    if (searchQuery.trim()) {
-      addToHistory(searchQuery);
+  const handlePlacePress = (place: PlaceSearchResult) => {
+    const next = closeRegion(place.latitude, place.longitude);
+    interactionRef.current += 1;
+    locationRunRef.current += 1;
+    pendingRouteSelectionRef.current = null;
+    activeListingKeyRef.current = '';
+    lastListingFetchRef.current = null;
+    placeSearch.change('');
+    closeSearch();
+    void haptics.light();
+    setSelection(null);
+    setNearbyResultsVisible(false);
+    setSubmittedSearch({ query: '' });
+    setViewportListings([]);
+    setLoading(isConnected);
+    setLocating(false);
+    setLocationReady(true);
+    setHasLocationContext(true);
+    setMapNotice(null);
+    updateSelectedPlace(place);
+    submitRegion(next, true);
+  };
+
+  const handleListingMatchPress = (listing: MarketplaceListing) => {
+    addToHistory(searchQuery.trim());
+    selectParking(listing, true);
+  };
+
+  const handleRegionChange = useCallback((_next: Region, details?: { isGesture?: boolean }) => {
+    if (details?.isGesture) {
+      interactionRef.current += 1;
+      settlingSubmittedCameraRef.current = false;
     }
-    setIsFocused(false);
-  };
-
-  const handleHistoryItemRemove = (item: string) => {
-    removeFromHistory(item);
-  };
-
-  const handleRegionChangeComplete = useCallback((r: any) => {
+  }, []);
+  const handlePan = useCallback(() => {
+    interactionRef.current += 1;
+    settlingSubmittedCameraRef.current = false;
+    if (searchOpen) closeSearch();
+  }, [searchOpen, closeSearch]);
+  const handleRegionChangeComplete = useCallback((r: Region, details?: { isGesture?: boolean }) => {
+    handleRegionChange(r, details);
     setRegion(r);
+    const submitted = submittedRegionRef.current;
+    if (settlingSubmittedCameraRef.current && submitted && sameCenter(r, submitted)) {
+      // Native maps can adjust the span of a programmatic camera move to fit the view.
+      submittedCameraRegionRef.current = r;
+    }
+    settlingSubmittedCameraRef.current = false;
     if (regionChangeDebounceRef.current) clearTimeout(regionChangeDebounceRef.current);
     regionChangeDebounceRef.current = setTimeout(() => {
-      setHasMovedMap(JSON.stringify(r) !== JSON.stringify(submittedRegionRef.current));
+      setHasMovedMap(!sameRegion(r, submittedCameraRegionRef.current));
       resetZoneIndicatorTimer();
     }, 500);
-  }, [resetZoneIndicatorTimer]);
+  }, [handleRegionChange, resetZoneIndicatorTimer]);
 
   useEffect(() => () => {
     if (regionChangeDebounceRef.current) clearTimeout(regionChangeDebounceRef.current);
   }, []);
 
-  const handleSearchAreaPress = async () => {
+  const handleSearchAreaPress = () => {
     const now = Date.now();
-    if (!isConnected || refreshing || now - lastManualRefreshRef.current < MAP_REFRESH_COOLDOWN_MS) return;
+    if (!isConnected || now - lastManualRefreshRef.current < MAP_REFRESH_COOLDOWN_MS) return;
 
     lastManualRefreshRef.current = now;
+    interactionRef.current += 1;
+    closeSearch();
+    const place = selectedPlaceRef.current;
+    if (place && (Math.abs(place.latitude - region.latitude) > region.latitudeDelta / 2
+      || Math.abs(place.longitude - region.longitude) > region.longitudeDelta / 2)) {
+      updateSelectedPlace(null);
+    }
     void haptics.heavy();
     submitRegion(region);
-    setHasMovedMap(false);
     setHasLocationContext(true);
-    setRefreshing(true);
     if (searchQuery.trim()) addToHistory(searchQuery);
-    await refreshMapData(region.latitude, region.longitude, activeFilters);
-    setRefreshing(false);
+    setSubmittedSearch({ query: searchQuery.trim() });
   };
 
-  const filterChipsTop = insets.top + 64;
-  const suggestionsTop = insets.top + 60;
+  const offlineBannerTop = insets.top + 60;
+  const filterChipsTop = insets.top + (isConnected ? 64 : 96);
+  const suggestionsTop = isConnected ? insets.top + 60 : offlineBannerTop + 32;
   const clearFiltersTop = hasActiveFilters ? filterChipsTop + 44 : undefined;
-  const searchAreaTop = filterChipsTop + 50;
-  const offlineBannerTop = insets.top + 16;
+  const searchAreaTop = filterChipsTop + (hasActiveFilters ? 86 : 50);
+  const parkingNotice = !searchQuery.trim() ? undefined
+    : !isConnected ? 'Parking search needs an internet connection.'
+    : loading || submittedQuery !== searchQuery.trim() ? 'Finding parking…'
+    : mapNotice || 'No available parking matches your search.';
+  const noParking = !loading && isConnected && hasLocationContext && !mapNotice
+    && !listings.length && (selectedPlace
+      || (facilityDiscovery.status === 'success' && !facilityDiscovery.notice && !candidatePins.length && !commercialZones.length));
 
   const styles = useMemo(() => StyleSheet.create({
     container: {
@@ -945,7 +1074,7 @@ export const ExploreMap: React.FC = () => {
       position: 'absolute',
       left: 16,
       right: 16,
-      zIndex: 10,
+      zIndex: 105,
       flexDirection: 'row',
       gap: 8,
     },
@@ -963,41 +1092,27 @@ export const ExploreMap: React.FC = () => {
       shadowRadius: 4,
       elevation: 3,
     },
-    searchIcon: {
-      marginRight: 8,
-    },
     searchInput: {
       flex: 1,
       fontSize: 15,
       color: colors.textPrimary,
     },
-    suggestionsDropdown: {
-      position: 'absolute',
-      left: 16,
-      right: 16,
-      backgroundColor: colors.white,
-      borderRadius: 12,
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 0.15,
-      shadowRadius: 4,
-      elevation: 3,
-      zIndex: 10,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      maxHeight: 200,
-    },
-    suggestionItem: {
-      flexDirection: 'row',
+    searchAction: {
+      width: 48,
+      height: 48,
       alignItems: 'center',
-      paddingVertical: 10,
-      paddingHorizontal: 8,
-      gap: 10,
+      justifyContent: 'center',
     },
-    suggestionText: {
-      flex: 1,
-      fontSize: 14,
+    selectedArea: {
+      backgroundColor: colors.surface,
+      padding: 10,
+      borderRadius: 12,
+    },
+    selectedAreaLabel: {
+      fontSize: 13,
+      fontWeight: '600',
       color: colors.textPrimary,
+      paddingHorizontal: 8,
     },
     nearbyResult: {
       backgroundColor: colors.white,
@@ -1129,6 +1244,16 @@ export const ExploreMap: React.FC = () => {
     mapContainer: {
       ...StyleSheet.absoluteFill,
     },
+    sortOverlay: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      zIndex: 99,
+    },
+    previewOverlay: {
+      ...StyleSheet.absoluteFill,
+      zIndex: 110,
+    },
     map: {
       width: '100%',
       height: '100%',
@@ -1229,12 +1354,15 @@ export const ExploreMap: React.FC = () => {
       fontSize: 13,
       fontWeight: '600',
     },
-    mapNotice: {
+    mapStatusStack: {
       position: 'absolute',
       left: 16,
       right: 16,
-      bottom: insets.bottom + 112,
+      bottom: 32,
       zIndex: 101,
+      gap: 8,
+    },
+    mapNotice: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
@@ -1242,6 +1370,14 @@ export const ExploreMap: React.FC = () => {
       paddingHorizontal: 12,
       paddingVertical: 10,
       borderRadius: 8,
+    },
+    findFacilities: {
+      alignSelf: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      minHeight: 44,
+      paddingHorizontal: 16,
+      borderRadius: 22,
     },
     mapNoticeText: {
       flex: 1,
@@ -1287,24 +1423,28 @@ export const ExploreMap: React.FC = () => {
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={[styles.searchBarContainer, { top: insets.top + 8 }]} shouldRasterizeIOS>
         <View style={styles.searchBar}>
-          <MaterialCommunityIcons name="magnify" size={20} color={colors.textSecondary} style={styles.searchIcon} />
           <TextInput
             ref={inputRef}
             style={styles.searchInput}
-            placeholder="Search parking spots..."
+            placeholder="Search places or parking"
             placeholderTextColor={colors.textSecondary}
             value={searchQuery}
-            onChangeText={setSearchQuery}
+            onChangeText={placeSearch.change}
             returnKeyType="search"
-            onFocus={() => setIsFocused(true)}
-            onBlur={() => setTimeout(() => setIsFocused(false), 200)}
-            onSubmitEditing={handleSubmitEditing}
-            accessibilityLabel="Search parking spots"
+            onFocus={placeSearch.openSearch}
+            onSubmitEditing={(event) => { void submitPlaceSearch(event?.nativeEvent?.text ?? searchQueryRef.current); }}
+            onEndEditing={(event) => {
+              if (!submitOnEndEditingRef.current) return;
+              submitOnEndEditingRef.current = false;
+              void submitPlaceSearch(event.nativeEvent.text);
+            }}
+            accessibilityLabel="Search places or parking"
             accessibilityRole="search"
           />
           {searchQuery.length > 0 && (
             <TouchableOpacity
-              onPress={() => { setSearchQuery(''); inputRef.current?.blur(); }}
+              style={styles.searchAction}
+              onPress={() => { placeSearch.change(''); closeSearch(); }}
               activeOpacity={0.7}
               accessibilityLabel="Clear search"
               accessibilityRole="button"
@@ -1312,6 +1452,15 @@ export const ExploreMap: React.FC = () => {
               <MaterialCommunityIcons name="close-circle" size={20} color={colors.textTertiary} />
             </TouchableOpacity>
           )}
+          <TouchableOpacity
+            style={styles.searchAction}
+            onPress={handlePlaceSearchButton}
+            disabled={!searchQuery.trim() || placeSearch.notice === PLACE_LOADING_NOTICE}
+            accessibilityLabel="Find places"
+            accessibilityRole="button"
+          >
+            <MaterialCommunityIcons name="magnify" size={22} color={searchQuery.trim() ? colors.primary : colors.textTertiary} />
+          </TouchableOpacity>
         </View>
         <TouchableOpacity
           style={[styles.filterButton, (!isConnected || !hasLocationContext) && styles.filterButtonDisabled]}
@@ -1331,47 +1480,29 @@ export const ExploreMap: React.FC = () => {
 
       {!isConnected && (
         <View style={[styles.offlineBanner, { top: offlineBannerTop }]} accessibilityLabel="Offline mode: showing cached results" accessible>
-          <MaterialCommunityIcons name="wifi-off" size={16} color={colors.white} />
           <Text style={styles.offlineBannerText}>Offline — showing cached results</Text>
         </View>
       )}
 
-      {isFocused && displayItems.length > 0 && (
-        <View style={[styles.suggestionsDropdown, { top: suggestionsTop }]}>
-          {displayItems.map((item, index) => (
-            <TouchableOpacity
-              key={`${item}-${index}`}
-              style={styles.suggestionItem}
-              onPress={() => handleSuggestionPress(item)}
-              activeOpacity={0.7}
-              accessibilityLabel={`Search for ${item}`}
-              accessibilityRole="button"
-            >
-              <MaterialCommunityIcons
-                name={!searchQuery.trim() ? "history" : "magnify"}
-                size={18}
-                color={colors.textSecondary}
-              />
-              <Text style={styles.suggestionText} numberOfLines={1}>
-                {item}
-              </Text>
-              {!searchQuery.trim() && (
-                <TouchableOpacity
-                  onPress={() => handleHistoryItemRemove(item)}
-                  activeOpacity={0.7}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityLabel={`Remove ${item} from search history`}
-                  accessibilityRole="button"
-                >
-                  <MaterialCommunityIcons name="close" size={16} color={colors.textTertiary} />
-                </TouchableOpacity>
-              )}
-            </TouchableOpacity>
-          ))}
-        </View>
+      {searchOpen && (
+        <ParkingSearchResults
+          top={suggestionsTop}
+          provider={placeProvider}
+          places={placeSearch.places}
+          placeNotice={placeSearch.notice}
+          parkingNotice={parkingNotice}
+          listings={matchingListings}
+          history={searchQuery.trim() ? [] : history}
+          onPlacePress={(place) => { void placeSearch.select(place, handlePlacePress); }}
+          onListingPress={handleListingMatchPress}
+          onHistoryPress={(query) => { void submitPlaceSearch(query); }}
+          onHistoryRemove={removeFromHistory}
+        />
       )}
 
-      <FilterChips activeSort={activeSort} onSortChange={handleSortChange} />
+      <View style={[styles.sortOverlay, { top: filterChipsTop }]} pointerEvents="box-none">
+        <FilterChips activeSort={activeSort} onSortChange={handleSortChange} />
+      </View>
 
       {hasActiveFilters && clearFiltersTop !== undefined && (
         <TouchableOpacity
@@ -1388,7 +1519,7 @@ export const ExploreMap: React.FC = () => {
 
       {currentZone && zoneIndicatorVisible && (
         <TouchableOpacity
-          style={[styles.zoneIndicator, { top: isConnected ? insets.top + 16 : offlineBannerTop + 44 }]}
+          style={[styles.zoneIndicator, { top: searchAreaTop + (hasMovedMap ? 48 : 0) }]}
           onPress={() => { setZoneIndicatorVisible(false); if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current); }}
           activeOpacity={0.7}
           accessibilityLabel={`Currently in ${currentZone.name}, ${zoneOccupancyMap[currentZone.id] ?? 'unknown'}% occupancy`}
@@ -1404,21 +1535,26 @@ export const ExploreMap: React.FC = () => {
         </TouchableOpacity>
       )}
 
-      <View style={styles.mapContainer} removeClippedSubviews>
+      <View style={styles.mapContainer}>
         <MapView
           key={`${Platform.OS}-${googleMapId || 'default'}-${isDark ? 'dark' : 'light'}`}
           ref={mapRef}
-          provider={PROVIDER_GOOGLE}
+          provider={usesGoogleMaps ? PROVIDER_GOOGLE : undefined}
           style={styles.map}
           region={region}
-          onMapReady={() => setMapReady(true)}
-
+          onRegionChangeStart={handleRegionChange}
+          onRegionChange={handleRegionChange}
+          onPanDrag={handlePan}
+          onTouchStart={() => { settlingSubmittedCameraRef.current = false; }}
+          onPress={searchOpen ? closeSearch : undefined}
           onRegionChangeComplete={handleRegionChangeComplete}
           showsUserLocation
           showsMyLocationButton={false}
-          googleMapId={googleMapId}
           userInterfaceStyle={isDark ? 'dark' : 'light'}
-          customMapStyle={googleMapId ? undefined : (isDark ? DARK_MAP_STYLE : [])}
+          {...(usesGoogleMaps && {
+            googleMapId,
+            customMapStyle: googleMapId ? undefined : (isDark ? DARK_MAP_STYLE : []),
+          })}
         >
           {clustered.map((cm: ClusteredMarker) => {
             if (cm.isCluster) {
@@ -1427,6 +1563,7 @@ export const ExploreMap: React.FC = () => {
                   key={cm.id}
                   cluster={cm}
                   onPress={() => {
+                    interactionRef.current += 1;
                     const newRegion = {
                       ...region,
                       latitudeDelta: region.latitudeDelta * 0.5,
@@ -1443,11 +1580,15 @@ export const ExploreMap: React.FC = () => {
               );
             }
             const listing = cm.listings[0];
+            const id = String(listing.id);
+            const parkingStatus = savedIds?.has(id) ? 'saved'
+              : completedIds?.has(id) ? 'completed' : undefined;
             return (
               <PriceMarker
                 key={listing.id}
                 listing={listing}
-                selected={selectedMarker === listing.id}
+                selected={selectedMarker === id}
+                parkingStatus={parkingStatus}
                 onPress={handleMarkerPress}
                 occupancyColor={getListingOccupancyColor(listing)}
               />
@@ -1477,21 +1618,21 @@ export const ExploreMap: React.FC = () => {
 
         {hasMovedMap && (
           <TouchableOpacity
-            style={[styles.searchAreaButton, (!isConnected || refreshing) && styles.searchAreaButtonDisabled, { top: searchAreaTop }]}
+            style={[styles.searchAreaButton, !isConnected && styles.searchAreaButtonDisabled, { top: searchAreaTop }]}
             onPress={handleSearchAreaPress}
             activeOpacity={0.8}
-            disabled={!isConnected || refreshing}
+            disabled={!isConnected}
             accessibilityLabel="Search this area for parking spots"
             accessibilityRole="button"
           >
             <Text style={styles.searchAreaText}>
-              {refreshing ? 'Refreshing...' : (isConnected ? 'Search this area' : 'Search unavailable offline')}
+              {isConnected ? 'Search this area' : 'Search unavailable offline'}
             </Text>
           </TouchableOpacity>
         )}
 
-        {!isConnected && (
-          <View style={styles.loadingOverlay}>
+        {!isConnected && loadingCached && (
+          <View style={styles.loadingOverlay} pointerEvents="none">
             <ActivityIndicator size="large" color={colors.textSecondary} />
           </View>
         )}
@@ -1502,54 +1643,62 @@ export const ExploreMap: React.FC = () => {
           </View>
         )}
 
-        {!loading && !isConnected && displayListings.length === 0 && (
+        {!loadingCached && !isConnected && displayListings.length === 0 && (
           <View style={styles.emptyState} accessibilityLabel="No cached data available" accessible>
-            <MaterialCommunityIcons name="wifi-off" size={48} color={colors.textSecondary} />
             <Text style={styles.emptyStateText}>No cached data available</Text>
           </View>
         )}
 
         {!loading && locationReady && isConnected && !hasLocationContext && (
           <View style={styles.emptyState} accessibilityLabel="Location needed to find nearby parking" accessible>
-            <MaterialCommunityIcons name="map-marker-question-outline" size={48} color={colors.textSecondary} />
             <Text style={styles.emptyStateText}>{mapNotice || 'Enable location or search an area to find nearby parking.'}</Text>
           </View>
         )}
 
-        {mapNotice && hasLocationContext && (
-          <View style={styles.mapNotice} accessibilityLabel={mapNotice} accessible>
-            <MaterialCommunityIcons name="information-outline" size={16} color={colors.white} />
-            <Text style={styles.mapNoticeText}>{mapNotice}</Text>
-          </View>
-        )}
-
-        {isConnected && hasLocationContext && (
-          <TouchableOpacity onPress={facilityDiscovery.findMore} disabled={facilityDiscovery.googleLoading}
-            accessibilityRole="button" accessibilityLabel="Find more facilities"
-            accessibilityState={{ disabled: facilityDiscovery.googleLoading, busy: facilityDiscovery.googleLoading }}
-            style={{ position: 'absolute', bottom: 140, alignSelf: 'center', backgroundColor: colors.surface, padding: 12, borderRadius: 20 }}>
-            <Text style={{ color: colors.text }}>{facilityDiscovery.googleLoading ? 'Finding facilities…' : 'Find more facilities'}</Text>
-          </TouchableOpacity>
-        )}
-        {!loading && isConnected && hasLocationContext && facilityDiscovery.status === 'success' && !facilityDiscovery.notice && listings.length === 0 && candidatePins.length === 0 && (
+        {noParking && (
           <View style={styles.emptyState} accessibilityLabel="No parking spots found in this area" accessible>
-            <MaterialCommunityIcons name="map-marker-off-outline" size={48} color={colors.textSecondary} />
-            <Text style={styles.emptyStateText}>No parking spots found</Text>
+            <Text style={styles.emptyStateText}>{selectedPlace && hasActiveFilters
+              ? 'No parking found in this area with your current filters.'
+              : 'No parking spots found'}</Text>
           </View>
         )}
 
-        {isConnected && hasLocationContext && (
-          <View style={[styles.mapNotice, { bottom: insets.bottom + (mapNotice ? 176 : 112) }]}>
-            <Text style={styles.mapNoticeText} accessibilityLiveRegion="polite">
-              {facilityDiscovery.googleStatus === 'loading' ? 'Finding more facilities…'
-                : facilityDiscovery.googleNotice || (facilityDiscovery.status === 'loading' ? 'Finding parking facilities…'
-                  : facilityDiscovery.notice || (candidatePins.length === 0 ? 'No external parking facilities found in this area.' : 'Facility guidance · not bookable'))}
-              {' · Google Maps'}
-            </Text>
-            {(facilityDiscovery.status === 'error' || facilityDiscovery.notice?.includes('unavailable')) && (
-              <TouchableOpacity onPress={facilityDiscovery.retry} accessibilityRole="button" accessibilityLabel="Retry parking facility discovery" style={{ padding: 12, minHeight: 48 }}>
-                <Text style={styles.mapNoticeText}>Retry</Text>
+        {(selectedPlace || (isConnected && hasLocationContext)) && (
+          <View style={styles.mapStatusStack} pointerEvents="box-none">
+            {!!selectedPlace && (
+              <View style={styles.selectedArea}>
+                <Text accessibilityLiveRegion="polite" style={styles.selectedAreaLabel}>{selectedPlace.label}</Text>
+                <PlaceSearchAttribution provider={placeProvider} attributions={selectedPlace.attributions} />
+              </View>
+            )}
+            {isConnected && mapNotice && (
+              <View style={styles.mapNotice} accessibilityLabel={mapNotice} accessible>
+                <Text style={styles.mapNoticeText}>{mapNotice}</Text>
+              </View>
+            )}
+            {isConnected && usesGoogleMaps && (
+              <TouchableOpacity
+                style={styles.findFacilities}
+                onPress={facilityDiscovery.findMore}
+                disabled={facilityDiscovery.googleLoading}
+                accessibilityRole="button"
+                accessibilityLabel="Find more facilities"
+                accessibilityState={{ disabled: facilityDiscovery.googleLoading, busy: facilityDiscovery.googleLoading }}
+              >
+                <Text style={{ color: colors.textPrimary }}>{facilityDiscovery.googleLoading ? 'Finding facilities…' : 'Find more facilities'}</Text>
               </TouchableOpacity>
+            )}
+            {isConnected && (
+              <View style={styles.mapNotice}>
+                <Text style={styles.mapNoticeText} accessibilityLiveRegion="polite">
+                  {[facilityStatus, ...facilityAttributions].join(' · ')}
+                </Text>
+                {(facilityDiscovery.status === 'error' || facilityDiscovery.notice?.includes('unavailable')) && (
+                  <TouchableOpacity onPress={facilityDiscovery.retry} accessibilityRole="button" accessibilityLabel="Retry parking facility discovery" style={{ padding: 12, minHeight: 48 }}>
+                    <Text style={styles.mapNoticeText}>Retry</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             )}
           </View>
         )}
@@ -1568,19 +1717,23 @@ export const ExploreMap: React.FC = () => {
         </View>
       </View>
 
-      {selectedMapEntity && <ListingBottomSheet
-        key={String(selectedMarker)}
-        listing={selectedMapEntity}
-        zoneAvailability={selectedListing ? selectedZoneAvail : null}
-        onViewDetails={handleViewDetails}
-        onDirections={handleDirections}
-        onQuickBook={() => {
-          if (!selectedListing) return;
-          void haptics.success();
-          navigation.navigate('ParkingDetail', { spotId: selectedListing?.id, quickBook: true });
-        }}
-        onClose={() => setSelectedMarker(current => current === selectedMarker ? null : current)}
-      />}
+      {selection && (
+        <View style={styles.previewOverlay} pointerEvents="box-none">
+          <ListingBottomSheet
+            key={selection.instance}
+            listing={selectedMapEntity}
+            zoneAvailability={selectedZoneAvail}
+            onViewDetails={handleViewDetails}
+            onDirections={handleDirections}
+            onQuickBook={() => {
+              if (!selectedListing) return;
+              void haptics.success();
+              navigation.navigate('ParkingDetail', { spotId: selectedListing.id, quickBook: true });
+            }}
+            onClose={() => setSelection((current) => current === selection ? null : current)}
+          />
+        </View>
+      )}
 
       <FilterModal
         visible={filterModalVisible}

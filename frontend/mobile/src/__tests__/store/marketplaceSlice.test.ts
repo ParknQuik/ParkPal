@@ -147,8 +147,15 @@ describe('marketplace area search coordination', () => {
     const first = searchListings(params)(jest.fn(), jest.fn(), undefined);
     const second = searchListings(params)(jest.fn(), jest.fn(), undefined);
     expect(get).toHaveBeenCalledTimes(1);
-    finish({ data: { data: [] } });
-    await Promise.all([first, second]);
+    finish({ data: { data: [
+      { id: 1, title: 'Central Garage', address: '101 Ayala Avenue', status: 'available', price: 50 },
+      { id: 2, address: '102 Ayala Avenue', status: 'reserved', price: 60 },
+    ] } });
+    const [result] = await Promise.all([first, second]);
+    expect(result.payload).toEqual([
+      expect.objectContaining({ title: 'Central Garage', address: '101 Ayala Avenue', status: 'available', availability: true }),
+      expect.objectContaining({ title: '102 Ayala Avenue', status: 'reserved', availability: false }),
+    ]);
     await searchListings(params)(jest.fn(), jest.fn(), undefined);
     expect(get).toHaveBeenCalledTimes(1);
     get.mockResolvedValueOnce({ data: { data: [] } });

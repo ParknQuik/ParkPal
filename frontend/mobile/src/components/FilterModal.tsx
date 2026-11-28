@@ -11,10 +11,12 @@ import {
   Platform,
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { typography, spacing, borderRadius } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { Chip } from './Chip';
+import { clampHourlyPrice, formatHourlyPrice, HourlyPriceSlider, type HourlyPriceRange } from './HourlyPriceSlider';
 
 export interface FilterConfig {
   minPrice?: number;
@@ -29,6 +31,9 @@ interface FilterModalProps {
   onClose: () => void;
   onApply: (filters: FilterConfig) => void;
   initialFilters?: Partial<FilterConfig>;
+  singleSlotType?: boolean;
+  showAvailability?: boolean;
+  homePriceRange?: HourlyPriceRange | 'loading' | null;
 }
 
 const SLOT_TYPE_OPTIONS = [
@@ -38,12 +43,13 @@ const SLOT_TYPE_OPTIONS = [
 ];
 
 const AMENITY_OPTIONS = [
-  { label: 'Covered', value: 'Covered', icon: 'umbrella' },
-  { label: 'CCTV', value: 'CCTV', icon: 'cctv' },
-  { label: 'Security', value: 'Security', icon: 'shield-check' },
-  { label: 'EV Charging', value: 'EV Charging', icon: 'ev-station' },
-  { label: 'Lighting', value: 'Lighting', icon: 'lightbulb' },
-  { label: 'Accessible', value: 'Accessible', icon: 'wheelchair-accessibility' },
+  { label: 'Covered', value: 'covered' },
+  { label: 'CCTV', value: 'cctv' },
+  { label: 'Security', value: 'security' },
+  { label: 'EV Charging', value: 'ev_charging' },
+  { label: 'Lighting', value: 'lighting' },
+  { label: 'Accessible', value: 'accessible' },
+  { label: '24/7 Access', value: '24_7_access' },
 ];
 
 export const FilterModal: React.FC<FilterModalProps> = ({
@@ -51,6 +57,9 @@ export const FilterModal: React.FC<FilterModalProps> = ({
   onClose,
   onApply,
   initialFilters,
+  singleSlotType = false,
+  showAvailability = true,
+  homePriceRange,
 }) => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -59,6 +68,14 @@ export const FilterModal: React.FC<FilterModalProps> = ({
   const [selectedSlotTypes, setSelectedSlotTypes] = useState<string[]>([]);
   const [selectedAmenities, setSelectedAmenities] = useState<string[]>([]);
   const [availableNow, setAvailableNow] = useState(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
+  const priceBounds = typeof homePriceRange === 'object' ? homePriceRange : null;
+  const sliderMin = priceBounds && clampHourlyPrice(minPrice ? Number(minPrice) : priceBounds.min, priceBounds);
+  const sliderMax = priceBounds && clampHourlyPrice(maxPrice ? Number(maxPrice) : priceBounds.max, priceBounds);
+  const savedRangeOutsideBounds = priceBounds && (
+    (minPrice !== '' && Number(minPrice) !== sliderMin)
+    || (maxPrice !== '' && Number(maxPrice) !== sliderMax)
+  );
 
   const styles = React.useMemo(() => StyleSheet.create({
     overlay: {
@@ -70,7 +87,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       ...StyleSheet.absoluteFill,
     },
     sheet: {
-      backgroundColor: colors.white,
+      backgroundColor: colors.surface,
       borderTopLeftRadius: borderRadius.xxl,
       borderTopRightRadius: borderRadius.xxl,
       maxHeight: '85%',
@@ -89,7 +106,10 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       color: colors.textPrimary,
     },
     closeButton: {
-      padding: spacing.xs,
+      width: 48,
+      height: 48,
+      justifyContent: 'center',
+      alignItems: 'center',
     },
     content: {
       paddingHorizontal: spacing.xl,
@@ -138,6 +158,11 @@ export const FilterModal: React.FC<FilterModalProps> = ({
     priceSeparator: {
       ...typography.h6,
       color: colors.textTertiary,
+    },
+    priceError: {
+      ...typography.bodySmall,
+      color: colors.error,
+      marginTop: spacing.sm,
     },
     chipRow: {
       flexDirection: 'row',
@@ -225,12 +250,15 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       setSelectedSlotTypes(initialFilters?.slotTypes ?? []);
       setSelectedAmenities(initialFilters?.amenities ?? []);
       setAvailableNow(initialFilters?.availableNow ?? false);
+      setPriceError(null);
     }
   }, [visible, initialFilters]);
 
   const toggleSlotType = (value: string) => {
     setSelectedSlotTypes((prev) =>
-      prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value]
+      prev.includes(value)
+        ? prev.filter((v) => v !== value)
+        : singleSlotType ? [value] : [...prev, value]
     );
   };
 
@@ -253,20 +281,44 @@ export const FilterModal: React.FC<FilterModalProps> = ({
     setSelectedSlotTypes([]);
     setSelectedAmenities([]);
     setAvailableNow(false);
+    setPriceError(null);
   };
 
   const handleApply = () => {
+    const parsePrice = (text: string) => {
+      const value = text.trim();
+      if (!value) return undefined;
+      return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) ? Number(value) : NaN;
+    };
+    const minimum = parsePrice(minPrice);
+    const maximum = parsePrice(maxPrice);
+    if ([minimum, maximum].some((price) => price !== undefined && (!Number.isFinite(price) || price > 10000))) {
+      setPriceError('Enter prices from ₱0 to ₱10,000.');
+      return;
+    }
+    if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+      setPriceError('Minimum price must be at or below the maximum.');
+      return;
+    }
+    const fullRange = priceBounds && minimum === priceBounds.min && maximum === priceBounds.max;
     const filters: FilterConfig = {
-      minPrice: minPrice ? parseFloat(minPrice) : undefined,
-      maxPrice: maxPrice ? parseFloat(maxPrice) : undefined,
+      minPrice: fullRange ? undefined : minimum,
+      maxPrice: fullRange ? undefined : maximum,
       slotTypes: selectedSlotTypes.length > 0 ? selectedSlotTypes : undefined,
       amenities: selectedAmenities.length > 0 ? selectedAmenities : undefined,
-      availableNow: availableNow || undefined,
+      availableNow: (showAvailability && availableNow) || undefined,
     };
     onApply(filters);
     onClose();
   };
 
+  const handlePriceSlide = ({ min, max }: HourlyPriceRange) => {
+    const fullRange = min === priceBounds?.min && max === priceBounds?.max;
+    setMinPrice(fullRange ? '' : String(min));
+    setMaxPrice(fullRange ? '' : String(max));
+  };
+
+  const ModalRoot = homePriceRange === undefined ? View : GestureHandlerRootView;
   return (
     <Modal
       visible={visible}
@@ -275,14 +327,15 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       statusBarTranslucent
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
-        <TouchableOpacity style={styles.backdrop} onPress={onClose} activeOpacity={1} />
+      <ModalRoot style={styles.overlay}>
+        <TouchableOpacity style={styles.backdrop} onPress={onClose} activeOpacity={1} accessible={false} />
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={{ flex: 1 }}
+          pointerEvents="box-none"
+          style={{ flex: 1, justifyContent: 'flex-end' }}
           keyboardVerticalOffset={0}
         >
-          <View style={[styles.sheet, { paddingBottom: insets.bottom + spacing.lg }]}>
+          <View accessibilityViewIsModal style={[styles.sheet, { paddingBottom: insets.bottom + spacing.lg }]}>
             <View style={styles.header}>
               <Text style={styles.title} accessibilityRole="header">Filters</Text>
               <TouchableOpacity onPress={onClose} style={styles.closeButton} activeOpacity={0.7} accessibilityLabel="Close filter modal" accessibilityRole="button">
@@ -290,21 +343,25 @@ export const FilterModal: React.FC<FilterModalProps> = ({
               </TouchableOpacity>
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} style={styles.content}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              style={styles.content}
+            >
               {/* Price Range */}
-              <View style={styles.section} accessible accessibilityLabel="Price range filter">
+              <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Price Range</Text>
                 <Text style={styles.sectionSubtitle}>per hour (₱)</Text>
-                <View style={styles.priceRow}>
+                {homePriceRange === undefined ? <View style={styles.priceRow}>
                   <View style={styles.priceInputContainer}>
                     <Text style={styles.currencyPrefix}>₱</Text>
                     <TextInput
                       style={styles.priceInput}
                       value={minPrice}
-                      onChangeText={setMinPrice}
+                      onChangeText={(value) => { setMinPrice(value); setPriceError(null); }}
                       placeholder="Min"
                       placeholderTextColor={colors.textTertiary}
-                      keyboardType="numeric"
+                      keyboardType="decimal-pad"
                       returnKeyType="done"
                       accessibilityLabel="Minimum price per hour"
                     />
@@ -315,19 +372,37 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     <TextInput
                       style={styles.priceInput}
                       value={maxPrice}
-                      onChangeText={setMaxPrice}
+                      onChangeText={(value) => { setMaxPrice(value); setPriceError(null); }}
                       placeholder="Max"
                       placeholderTextColor={colors.textTertiary}
-                      keyboardType="numeric"
+                      keyboardType="decimal-pad"
                       returnKeyType="done"
                       accessibilityLabel="Maximum price per hour"
                     />
                   </View>
-                </View>
+                </View> : priceBounds && sliderMin != null && sliderMax != null && priceBounds.min < priceBounds.max ? (
+                  <HourlyPriceSlider
+                    bounds={priceBounds}
+                    value={{ min: sliderMin, max: sliderMax }}
+                    onChange={handlePriceSlide}
+                  />
+                ) : (
+                  <Text style={styles.sectionSubtitle} accessibilityLiveRegion="polite">
+                    {homePriceRange === 'loading' ? 'Loading hourly prices…'
+                      : priceBounds ? formatHourlyPrice(priceBounds.min) : 'Hourly prices unavailable'}
+                  </Text>
+                )}
+                {savedRangeOutsideBounds && (
+                  <Text style={styles.sectionSubtitle}>
+                    Current filter · {minPrice ? formatHourlyPrice(Number(minPrice)) : 'Any minimum'}
+                    {' – '}{maxPrice ? formatHourlyPrice(Number(maxPrice)) : 'Any maximum'}
+                  </Text>
+                )}
+                {priceError && <Text accessibilityRole="alert" style={styles.priceError}>{priceError}</Text>}
               </View>
 
               {/* Slot Type */}
-              <View style={styles.section} accessible accessibilityLabel="Slot type filter">
+              <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Slot Type</Text>
                 <View style={styles.chipRow}>
                   {SLOT_TYPE_OPTIONS.map((option) => (
@@ -342,7 +417,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
               </View>
 
               {/* Amenities */}
-              <View style={styles.section} accessible accessibilityLabel="Amenities filter">
+              <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Amenities</Text>
                 <View style={styles.chipGrid}>
                   {AMENITY_OPTIONS.map((option) => (
@@ -357,7 +432,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
               </View>
 
               {/* Availability */}
-              <View style={styles.section} accessible accessibilityLabel="Availability filter">
+              {showAvailability && <View style={styles.section}>
                 <TouchableOpacity
                   style={styles.toggleRow}
                   onPress={() => setAvailableNow(!availableNow)}
@@ -374,7 +449,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     <View style={[styles.toggleThumb, availableNow && styles.toggleThumbActive]} />
                   </View>
                 </TouchableOpacity>
-              </View>
+              </View>}
             </ScrollView>
 
             {/* Bottom Buttons */}
@@ -403,7 +478,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             </View>
           </View>
         </KeyboardAvoidingView>
-      </View>
+      </ModalRoot>
     </Modal>
   );
 };
