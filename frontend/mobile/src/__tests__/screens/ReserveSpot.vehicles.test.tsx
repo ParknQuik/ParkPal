@@ -23,6 +23,10 @@ jest.mock('../../services/api', () => ({
   marketplaceAPI: { getListingById: jest.fn() },
   vehiclesAPI: { getVehicles: jest.fn() },
 }));
+jest.mock('../../store', () => ({
+  useAppDispatch: require('react-redux').useDispatch,
+  useAppSelector: require('react-redux').useSelector,
+}));
 jest.mock('../../context/ThemeContext', () => ({ useTheme: () => ({ colors: {
   appHeaderBackground: '#000', background: '#fff', surface: '#fff', surfaceSecondary: '#eee',
   border: '#ddd', textPrimary: '#111', textSecondary: '#555', textTertiary: '#777',

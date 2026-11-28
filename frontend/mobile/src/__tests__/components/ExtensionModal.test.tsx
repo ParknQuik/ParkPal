@@ -113,6 +113,19 @@ describe('MyBookingsScreen - Extension Feature', () => {
     });
   });
 
+  it('keeps Check-Out, Extend, and Details visible during an active fixed rental', async () => {
+    const active = { ...mockBooking, status: 'active', startTime: new Date(Date.now() - 3600000).toISOString() };
+    const { getByText } = await renderWithStore(<MyBookingsScreen />);
+    await act(async () => {
+      await store.dispatch({ type: 'marketplace/getMyBookings/fulfilled', payload: [active] });
+    });
+    await waitFor(() => {
+      expect(getByText('Check-Out')).toBeTruthy();
+      expect(getByText('Extend')).toBeTruthy();
+      expect(getByText('View Details')).toBeTruthy();
+    });
+  });
+
   it('should not show extend button for open time bookings', async () => {
     const openModeBooking = {
       ...mockBooking,

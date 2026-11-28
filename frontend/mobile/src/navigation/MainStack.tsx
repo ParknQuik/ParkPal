@@ -1,5 +1,7 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { createStackNavigator } from '@react-navigation/stack';
+import type { StackNavigationOptions } from '@react-navigation/stack';
 import { TabSwitcher } from './TabSwitcher';
 import { ParkingDetails } from '../screens/ParkingDetails';
 import { ReserveSpot } from '../screens/ReserveSpot';
@@ -25,6 +27,7 @@ import { RootStackParamList } from '../types';
 export type MainStackParamList = RootStackParamList;
 
 const Stack = createStackNavigator<MainStackParamList>();
+const checkoutPresentation: StackNavigationOptions['presentation'] = Platform.OS === 'ios' ? 'card' : 'modal';
 
 export const MainStack: React.FC = () => {
   return (
@@ -47,7 +50,7 @@ export const MainStack: React.FC = () => {
         component={ReserveSpot}
         options={{
           headerShown: false,
-          presentation: 'modal',
+          presentation: checkoutPresentation,
         }}
       />
       <Stack.Screen
@@ -95,7 +98,7 @@ export const MainStack: React.FC = () => {
         component={PaymentScreen}
         options={{
           headerShown: false,
-          presentation: 'modal',
+          presentation: checkoutPresentation,
         }}
       />
       <Stack.Screen
@@ -103,7 +106,7 @@ export const MainStack: React.FC = () => {
         component={BookingConfirmed}
         options={{
           headerShown: false,
-          presentation: 'modal',
+          presentation: checkoutPresentation,
           gestureEnabled: false,
         }}
       />
@@ -112,7 +115,7 @@ export const MainStack: React.FC = () => {
         component={PaymentFailedScreen}
         options={{
           headerShown: false,
-          presentation: 'modal',
+          presentation: checkoutPresentation,
           gestureEnabled: false,
         }}
       />

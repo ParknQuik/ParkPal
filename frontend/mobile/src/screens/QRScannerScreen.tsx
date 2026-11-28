@@ -16,7 +16,10 @@ import { CameraView, Camera } from 'expo-camera';
 import * as Location from 'expo-location';
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { marketplaceAPI } from '../services/api';
+import { marketplaceAPI, paymentAPI } from '../services/api';
+import { useAppDispatch, useAppSelector } from '../store';
+import { getVehicles } from '../store/slices/vehiclesSlice';
+import { completePayMongoCheckout } from '../services/paymongoCheckout';
 import { typography, spacing } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
@@ -25,23 +28,47 @@ import { AppHeader } from '../components/AppHeader';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const SCAN_AREA_SIZE = SCREEN_WIDTH * 0.7;
 
-type ScanMode = 'checkin' | 'checkout' | 'generic';
+type ScanMode = 'checkin' | 'checkout' | 'walkin' | 'generic';
 
 type QRScannerParams = {
   QRScanner: {
     mode?: ScanMode;
     bookingId?: string | number;
-    sessionId?: string;
+    sessionId?: string | number;
+    listingTitle?: string;
+    listingAddress?: string;
+    hourlyRate?: number;
+    walkInSession?: any;
   };
 };
 
+function getScannerErrorMessage(error: any, fallback: string): string {
+  const response = error?.response;
+  const candidates = response ? [response.data?.error, response.data?.message] : [error?.message];
+  const message = candidates.find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  return message?.trim() || fallback;
+}
+
 export const QRScannerScreen: React.FC = () => {
+  const route = useRoute<RouteProp<QRScannerParams, 'QRScanner'>>();
+  const scanMode: ScanMode = route.params?.mode || 'generic';
+  const isResumingWalkIn = scanMode === 'walkin' && !!route.params?.sessionId && route.params.walkInSession?.status === 'active';
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [scanned, setScanned] = useState(false);
   const [loading, setLoading] = useState(false);
   const [flashOn, setFlashOn] = useState(false);
   const [manualCode, setManualCode] = useState('');
   const [showManualEntry, setShowManualEntry] = useState(false);
+  const [walkInPhase, setWalkInPhase] = useState<'scan' | 'preview' | 'confirmation' | 'active' | 'settlement'>(isResumingWalkIn ? 'active' : 'scan');
+  const [walkInPreview, setWalkInPreview] = useState<any>(null);
+  const [walkInRental, setWalkInRental] = useState<any>(null);
+  const [walkInCheckoutScan, setWalkInCheckoutScan] = useState(false);
+  const [selectedVehicleId, setSelectedVehicleId] = useState<number | null>(null);
+  const [checkoutResult, setCheckoutResult] = useState<any>(null);
+  const [settlementMethod, setSettlementMethod] = useState<'cash' | 'card' | 'gcash' | 'grab_pay' | 'paymaya' | null>(null);
+  const [selectedCheckoutMethod, setSelectedCheckoutMethod] = useState<'cash' | 'digital'>('cash');
+  const [paymentError, setPaymentError] = useState('');
+  const [paymentLoading, setPaymentLoading] = useState(false);
   const [scanResult, setScanResult] = useState<{
     type: 'success' | 'error' | null;
     title: string;
@@ -52,16 +79,66 @@ export const QRScannerScreen: React.FC = () => {
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const scanAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
   const navigation = useNavigation();
-  const route = useRoute<RouteProp<QRScannerParams, 'QRScanner'>>();
   const { colors } = useTheme();
+  const dispatch = useAppDispatch();
+  const vehicles = useAppSelector((state) => state.vehicles.vehicles);
   const statusBarStyle = useStatusBarStyle();
 
-  const scanMode: ScanMode = route.params?.mode || 'generic';
+  const isCameraVisible = scanMode !== 'walkin' || walkInPhase === 'scan';
+  const isWalkInConfirmation = walkInPhase === 'confirmation';
+  const flashlightIcon = flashOn ? 'flashlight' : 'flashlight-off';
+  const flashlightAccessibilityState = { checked: flashOn };
   const bookingId = route.params?.bookingId;
-  const sessionId = route.params?.sessionId;
+  const walkInVehicles = walkInPreview?.vehicles?.length ? walkInPreview.vehicles : vehicles;
+  const activeWalkInVehicles = walkInVehicles.filter((vehicle: any) => vehicle.isActive !== false);
+  const walkInSession = walkInRental?.session;
+  const walkInBooking = walkInRental?.booking;
+  const walkInStartTime = walkInSession?.checkInTime || walkInSession?.startedAt
+    || walkInSession?.startTime || walkInBooking?.startTime;
+  const walkInHourlyRate = walkInSession?.agreedHourlyRate ?? walkInSession?.hourlyRate ?? walkInBooking?.hourlyRate ?? 0;
 
   useEffect(() => {
-    requestCameraPermission();
+    if (scanMode === 'walkin') dispatch(getVehicles());
+  }, [dispatch, scanMode]);
+
+  useEffect(() => {
+    const resumedSession = route.params?.walkInSession;
+    if (!isResumingWalkIn || !route.params) return;
+    const resumedSessionId = Number(route.params.sessionId);
+    setWalkInRental({
+      booking: {
+        id: Number(route.params.bookingId),
+        sessionId: resumedSessionId,
+        listingTitle: route.params.listingTitle,
+        listingAddress: route.params.listingAddress,
+        hourlyRate: route.params.hourlyRate,
+      },
+      session: { ...resumedSession, id: resumedSessionId },
+      qrData: '',
+    });
+    setWalkInCheckoutScan(false);
+    setWalkInPhase('active');
+    setScanned(true);
+  }, [route.params, isResumingWalkIn]);
+
+  useEffect(() => {
+    if (activeWalkInVehicles.length && selectedVehicleId == null) {
+      const defaultVehicle = activeWalkInVehicles.find((vehicle: any) => vehicle.isDefault)
+        || activeWalkInVehicles[0];
+      if (defaultVehicle) setSelectedVehicleId(Number(defaultVehicle.id));
+    }
+  }, [activeWalkInVehicles, selectedVehicleId]);
+
+  const requestCameraPermission = React.useCallback(async () => {
+    const { status } = await Camera.requestCameraPermissionsAsync();
+    setHasPermission(status === 'granted');
+  }, []);
+
+  useEffect(() => {
+    if (isCameraVisible && hasPermission === null) requestCameraPermission();
+  }, [isCameraVisible, hasPermission, requestCameraPermission]);
+
+  useEffect(() => {
     startScanAnimation();
 
     return () => {
@@ -106,11 +183,6 @@ export const QRScannerScreen: React.FC = () => {
     ]).start();
   };
 
-  const requestCameraPermission = async () => {
-    const { status } = await Camera.requestCameraPermissionsAsync();
-    setHasPermission(status === 'granted');
-  };
-
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
     if (scanned || loading) return;
 
@@ -119,18 +191,21 @@ export const QRScannerScreen: React.FC = () => {
     startPulseAnimation();
 
     try {
-      if (scanMode === 'checkin') {
+      if (scanMode === 'walkin') {
+        if (walkInCheckoutScan && walkInRental) await handleWalkInCheckout(data);
+        else await handleWalkInPreview(data);
+      } else if (scanMode === 'checkin') {
         await handleCheckIn(data);
       } else if (scanMode === 'checkout') {
-        if (!sessionId) {
+        if (!bookingId) {
           setScanResult({
             type: 'error',
             title: 'Check-out Error',
-            message: 'No session ID provided. Please go back and try again.',
+            message: 'No booking ID provided. Please go back and try again.',
           });
           return;
         }
-        await handleCheckOut(parseInt(sessionId, 10));
+        await handleCheckOut(Number(bookingId), data);
       } else {
         await handleGenericScan(data);
       }
@@ -142,6 +217,98 @@ export const QRScannerScreen: React.FC = () => {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const getCurrentCoordinates = async () => {
+    const permission = await Location.requestForegroundPermissionsAsync();
+    if (permission.status !== 'granted') throw new Error('Allow location access to verify you are at the parking space.');
+    const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+    return { userLat: location.coords.latitude, userLon: location.coords.longitude };
+  };
+
+  const handleWalkInPreview = async (qrData: string) => {
+    try {
+      const response = await marketplaceAPI.previewWalkIn({ qrData, ...(await getCurrentCoordinates()) });
+      setWalkInPreview({ ...response.data, qrData });
+      setSelectedVehicleId(null);
+      setWalkInPhase('preview');
+    } catch (error: any) {
+      const code = error?.response?.data?.code;
+      const spaceUnavailable = code === 'LISTING_PAUSED' || code === 'SLOT_UNAVAILABLE';
+      setScanResult({
+        type: 'error',
+        title: spaceUnavailable ? 'Space unavailable' : 'Couldn’t verify this QR code',
+        message: getScannerErrorMessage(error, 'Scan the QR code again or ask the host for help.'),
+      });
+    }
+  };
+
+  const handleStartWalkIn = async () => {
+    if (!walkInPreview || !selectedVehicleId) return;
+    setLoading(true);
+    try {
+      const response = await marketplaceAPI.startWalkIn({
+        qrData: walkInPreview.qrData,
+        ...(await getCurrentCoordinates()),
+        vehicleId: selectedVehicleId,
+        expectedHourlyRate: Number(walkInPreview.hourlyRate ?? walkInPreview.listing?.price ?? 0),
+      });
+      const { booking, session, hourlyRate } = response.data;
+      const listing = booking?.slot ?? session?.slot;
+      setWalkInRental({
+        booking: {
+          ...booking,
+          listingTitle: booking?.listingTitle || listing?.title || walkInPreview.listing?.title,
+          listingAddress: booking?.listingAddress || listing?.address || walkInPreview.listing?.address,
+          hourlyRate: booking?.hourlyRate ?? hourlyRate ?? walkInPreview.hourlyRate ?? walkInPreview.listing?.price,
+        },
+        session,
+      });
+      setWalkInPreview(null);
+      setWalkInPhase('confirmation');
+      setWalkInCheckoutScan(false);
+      setScanned(true);
+    } catch (error: any) {
+      setScanResult({
+        type: 'error',
+        title: 'Rental did not start',
+        message: getScannerErrorMessage(error, 'The space could not be reserved. Scan again to check availability.'),
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleWalkInCheckout = async (qrData: string) => {
+    try {
+      const sessionId = Number(walkInRental?.session?.id || walkInRental?.booking?.sessionId);
+      if (!sessionId) throw new Error('Could not find the active rental session. Refresh your bookings and try again.');
+      const response = await marketplaceAPI.qrCheckOut({ sessionId, qrData, paymentMethod: selectedCheckoutMethod });
+      setCheckoutResult(response.data);
+      setWalkInPhase('settlement');
+      setWalkInCheckoutScan(false);
+    } catch (error: any) {
+      setScanResult({ type: 'error', title: 'Check-out failed', message: getScannerErrorMessage(error, 'Could not check out. Please try again.') });
+      setWalkInCheckoutScan(false);
+    }
+  };
+
+  const handleWalkInPayment = async (method: 'card' | 'gcash' | 'grab_pay' | 'paymaya') => {
+    if (!checkoutResult) return;
+    setSettlementMethod(method);
+    setPaymentError('');
+    setPaymentLoading(true);
+    try {
+      const sessionId = Number(walkInRental?.session?.id || walkInRental?.booking?.sessionId);
+      const intent = await paymentAPI.createPaymentIntent({ sessionId, paymentMethod: method });
+      const result = await completePayMongoCheckout(intent.data, method);
+      if (result.status !== 'completed') throw new Error('Payment is still pending. Retry when you are ready.');
+      setCheckoutResult((current: any) => ({ ...current, payment: result.payment || result, cashDueAmount: 0 }));
+    } catch (error: any) {
+      setPaymentError(error.response?.data?.error || error.message || 'Payment failed. Your rental is checked out and the balance is still due. You can retry.');
+    } finally {
+      setPaymentLoading(false);
     }
   };
 
@@ -187,21 +354,21 @@ export const QRScannerScreen: React.FC = () => {
         message: `Session ID: ${response.data.session.id}\nYou're all set. Enjoy your parking!`,
       });
     } catch (error: any) {
-      const details = error.response?.data?.details;
+      const details = error?.response?.data?.details;
       const errorMessage = Array.isArray(details) && details.length
         ? details.map((detail: { message?: string }) => detail.message).filter(Boolean).join('\n')
-        : error.response?.data?.error || 'Failed to check in. Please try again.';
+        : '';
       setScanResult({
         type: 'error',
         title: 'Check-in Failed',
-        message: errorMessage,
+        message: errorMessage || getScannerErrorMessage(error, 'Failed to check in. Please try again.'),
       });
     }
   };
 
-  const handleCheckOut = async (sid: number) => {
+  const handleCheckOut = async (id: number, qrData: string) => {
     try {
-      const response = await marketplaceAPI.qrCheckOut({ sessionId: sid });
+      const response = await marketplaceAPI.qrCheckOut({ bookingId: id, qrData });
       const { totalAmount, durationMinutes } = response.data;
 
       setScanResult({
@@ -210,12 +377,10 @@ export const QRScannerScreen: React.FC = () => {
         message: `Duration: ${durationMinutes} minutes\nTotal: ₱${totalAmount.toFixed(2)}\n\nThank you for using ParkPal!`,
       });
     } catch (error: any) {
-      const errorMessage =
-        error.response?.data?.error || 'Failed to check out. Please try again.';
       setScanResult({
         type: 'error',
         title: 'Check-out Failed',
-        message: errorMessage,
+        message: getScannerErrorMessage(error, 'Failed to check out. Please try again.'),
       });
     }
   };
@@ -277,10 +442,13 @@ export const QRScannerScreen: React.FC = () => {
   const handleRetry = () => {
     setScanResult({ type: null, title: '', message: '' });
     setScanned(false);
+    if (scanMode === 'walkin' && walkInRental && walkInCheckoutScan === false) {
+      setWalkInPhase('active');
+    }
   };
 
   const handleFlashToggle = () => {
-    setFlashOn(!flashOn);
+    setFlashOn((isOn) => !isOn);
   };
 
   const handleManualSubmit = async () => {
@@ -294,6 +462,9 @@ export const QRScannerScreen: React.FC = () => {
         return 'Scan to Check In';
       case 'checkout':
         return 'Scan to Check Out';
+      case 'walkin':
+        if (!isCameraVisible) return 'Walk-In Rental';
+        return walkInCheckoutScan ? 'Scan to Check Out' : 'Scan QR Code';
       default:
         return 'Scan QR Code';
     }
@@ -301,7 +472,7 @@ export const QRScannerScreen: React.FC = () => {
 
   const getInstructionText = () => {
     if (loading) {
-      return scanMode === 'checkout' ? 'Processing check-out...' : 'Checking in...';
+      return scanMode === 'checkout' || walkInCheckoutScan ? 'Processing check-out...' : 'Checking in...';
     }
     if (scanResult.type) {
       return scanResult.type === 'success' ? 'Scan complete!' : 'Scan failed';
@@ -311,6 +482,8 @@ export const QRScannerScreen: React.FC = () => {
         return 'Scan the QR code at your parking spot';
       case 'checkout':
         return 'Scan the QR code to end your session';
+      case 'walkin':
+        return walkInCheckoutScan ? 'Scan the QR code at this space to end your rental' : 'Scan the QR code at the parking space';
       default:
         return 'Align QR code within the frame';
     }
@@ -345,17 +518,6 @@ export const QRScannerScreen: React.FC = () => {
       shadowOpacity: 0.15,
       shadowRadius: 4,
       elevation: 3,
-    },
-    headerButtonText: {
-      fontSize: 20,
-      color: colors.primary,
-      fontWeight: '600',
-    },
-    headerTitle: {
-      ...typography.h3,
-      color: '#fff',
-      fontSize: 18,
-      fontWeight: '600',
     },
     viewfinderContainer: {
       flex: 1,
@@ -433,9 +595,6 @@ export const QRScannerScreen: React.FC = () => {
       backgroundColor: 'rgba(239, 68, 68, 0.95)',
     },
     resultIcon: {
-      fontSize: 48,
-      color: '#fff',
-      fontWeight: '700',
       marginBottom: spacing.md,
     },
     resultTitle: {
@@ -510,9 +669,9 @@ export const QRScannerScreen: React.FC = () => {
       alignItems: 'center',
       justifyContent: 'center',
       width: 60,
+      minHeight: 48,
     },
     controlIcon: {
-      fontSize: 24,
       marginBottom: 4,
     },
     controlLabel: {
@@ -528,13 +687,6 @@ export const QRScannerScreen: React.FC = () => {
       alignItems: 'center',
       borderWidth: 4,
       borderColor: '#fff',
-    },
-    scanButtonInner: {
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    scanButtonIcon: {
-      fontSize: 32,
     },
     permissionText: {
       ...typography.body,
@@ -606,9 +758,20 @@ export const QRScannerScreen: React.FC = () => {
       fontSize: 16,
       fontWeight: '700',
     },
+    walkInTitle: { ...typography.h3, fontSize: 21, fontWeight: '700', textAlign: 'center', marginBottom: spacing.md },
+    walkInBody: { ...typography.body, fontSize: 14, lineHeight: 21, marginBottom: spacing.sm },
+    walkInLabel: { ...typography.body, fontSize: 14, fontWeight: '700', marginTop: spacing.md, marginBottom: spacing.sm },
+    walkInTotal: { fontSize: 28, fontWeight: '800', textAlign: 'center', marginVertical: spacing.md },
+    vehicleOption: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, borderWidth: 1, borderRadius: 12, padding: spacing.md, marginBottom: spacing.sm },
+    paymentOption: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 12, padding: spacing.md, marginBottom: spacing.sm },
+    walkInAction: { paddingVertical: spacing.md, paddingHorizontal: spacing.lg, borderRadius: 12, alignItems: 'center', marginTop: spacing.sm },
+    walkInActionText: { ...typography.button, color: '#fff', fontSize: 15, fontWeight: '700' },
+    walkInCancel: { paddingVertical: spacing.md, alignItems: 'center' },
+    walkInCancelText: { ...typography.button, fontSize: 14, fontWeight: '600' },
+    paymentError: { ...typography.body, fontSize: 13, lineHeight: 19, marginVertical: spacing.sm },
   }), [colors]);
 
-  if (hasPermission === null) {
+  if (isCameraVisible && hasPermission === null) {
     return (
       <View style={styles.container}>
         <ActivityIndicator size="large" color={colors.primary} />
@@ -617,7 +780,7 @@ export const QRScannerScreen: React.FC = () => {
     );
   }
 
-  if (hasPermission === false) {
+  if (isCameraVisible && hasPermission === false) {
     return (
       <View style={styles.container}>
         <Text style={styles.permissionText}>No access to camera</Text>
@@ -635,32 +798,114 @@ export const QRScannerScreen: React.FC = () => {
     <View style={styles.container}>
       <StatusBar barStyle={`${statusBarStyle}-content`} />
 
-      <CameraView
-        style={StyleSheet.absoluteFill}
-        facing="back"
-        enableTorch={flashOn}
-        onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
-        barcodeScannerSettings={{
-          barcodeTypes: ['qr'],
-        }}
-      />
+      {isCameraVisible && (
+        <CameraView
+          style={StyleSheet.absoluteFill}
+          facing="back"
+          enableTorch={flashOn}
+          onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
+          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+        />
+      )}
 
       <View style={styles.overlay}>
         <SafeAreaView style={styles.headerSafeArea} edges={['top']}>
           <AppHeader
             title={getHeaderTitle()}
             onBack={() => navigation.goBack()}
-            rightAction={
-              <TouchableOpacity onPress={handleFlashToggle} style={styles.headerButton}>
-                <Text style={styles.headerButtonText}>{flashOn ? '⚡' : '🔦'}</Text>
+            rightAction={isCameraVisible ? (
+              <TouchableOpacity
+                accessibilityRole="switch"
+                accessibilityLabel="Camera flashlight"
+                accessibilityState={flashlightAccessibilityState}
+                onPress={handleFlashToggle}
+                style={styles.headerButton}
+                hitSlop={2}
+              >
+                <MaterialCommunityIcons name={flashlightIcon} size={24} color={colors.primaryDark} />
               </TouchableOpacity>
-            }
+            ) : undefined}
           />
         </SafeAreaView>
 
         <View style={styles.scannerContent}>
+          {scanMode === 'walkin' && walkInPhase === 'preview' && walkInPreview && (
+            <View style={styles.resultContainer}>
+              <View style={[styles.resultCard, { backgroundColor: colors.surface, alignItems: 'stretch' }]}>
+                <Text style={[styles.walkInTitle, { color: colors.textPrimary }]}>Confirm this space</Text>
+                <Text style={[styles.walkInBody, { color: colors.textPrimary, fontWeight: '700' }]}>{walkInPreview.listing?.title || walkInPreview.listing?.address || 'Bookable parking space'}</Text>
+                {!!walkInPreview.listing?.address && <Text style={[styles.walkInBody, { color: colors.textSecondary }]}>{walkInPreview.listing.address}</Text>}
+                <Text style={[styles.walkInBody, { color: colors.textPrimary, marginTop: spacing.md }]}>₱{Number(walkInPreview.hourlyRate ?? walkInPreview.listing?.price ?? 0).toFixed(2)} per hour · maximum 12 hours</Text>
+                <Text style={[styles.walkInLabel, { color: colors.textPrimary }]}>Choose a saved vehicle</Text>
+                {activeWalkInVehicles.map((vehicle: any) => (
+                  <TouchableOpacity key={String(vehicle.id)} accessibilityRole="radio" accessibilityState={{ selected: Number(vehicle.id) === selectedVehicleId }} style={[styles.vehicleOption, { borderColor: Number(vehicle.id) === selectedVehicleId ? colors.primary : colors.border }]} onPress={() => setSelectedVehicleId(Number(vehicle.id))}>
+                    <MaterialCommunityIcons name="car-outline" size={22} color={colors.primary} />
+                    <Text style={[styles.walkInBody, { color: colors.textPrimary, flex: 1 }]}>{vehicle.make} {vehicle.model} · {vehicle.licensePlate || vehicle.plate}</Text>
+                    {Number(vehicle.id) === selectedVehicleId && <MaterialCommunityIcons name="check-circle" size={20} color={colors.primary} />}
+                  </TouchableOpacity>
+                ))}
+                {!activeWalkInVehicles.length && <Text style={[styles.walkInBody, { color: colors.textSecondary }]}>Add an active vehicle before starting a rental.</Text>}
+                <TouchableOpacity disabled={!selectedVehicleId || loading} style={[styles.walkInAction, { backgroundColor: colors.primary, opacity: !selectedVehicleId || loading ? 0.55 : 1 }]} onPress={handleStartWalkIn}>
+                  {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.walkInActionText}>Start rental now</Text>}
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.walkInCancel} onPress={() => { setWalkInPreview(null); setWalkInPhase('scan'); setScanned(false); }}><Text style={[styles.walkInCancelText, { color: colors.textSecondary }]}>Cancel</Text></TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {scanMode === 'walkin' && (walkInPhase === 'active' || isWalkInConfirmation) && walkInRental && (
+            <View style={styles.resultContainer}>
+              <View style={[styles.resultCard, { backgroundColor: colors.surface, alignItems: 'stretch' }]}>
+                <MaterialCommunityIcons name="car-clock" size={42} color={colors.primary} style={{ alignSelf: 'center' }} />
+                <Text style={[styles.walkInTitle, { color: colors.textPrimary }]}>Rental is active</Text>
+                <Text style={[styles.walkInBody, { color: colors.textPrimary, fontWeight: '700' }]}>
+                  {walkInBooking?.listingTitle || walkInBooking?.listingAddress || 'Parking space'}
+                </Text>
+                <Text style={[styles.walkInBody, { color: colors.textSecondary }]}>
+                  Started {new Date(walkInStartTime || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ₱{Number(walkInHourlyRate).toFixed(2)}/hour
+                </Text>
+                {isWalkInConfirmation ? (
+                  <>
+                    <Text style={[styles.walkInBody, { color: colors.textSecondary }]}>Check out from My Bookings within 12 hours to stop billing and clear the space.</Text>
+                    <TouchableOpacity accessibilityRole="button" style={[styles.walkInAction, { backgroundColor: colors.primary, minHeight: 48 }]} onPress={() => navigation.goBack()}>
+                      <Text style={styles.walkInActionText}>Done</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <>
+                    <Text style={[styles.walkInBody, { color: colors.textSecondary }]}>Checkout within 12 hours to stop billing and clear the space.</Text>
+                    <TouchableOpacity style={[styles.walkInAction, { backgroundColor: colors.primary }]} onPress={() => { setSelectedCheckoutMethod('cash'); setWalkInCheckoutScan(true); setWalkInPhase('scan'); setScanned(false); }}><Text style={styles.walkInActionText}>Check out · Pay cash</Text></TouchableOpacity>
+                    <TouchableOpacity style={[styles.walkInAction, { backgroundColor: colors.secondary }]} onPress={() => { setSelectedCheckoutMethod('digital'); setWalkInCheckoutScan(true); setWalkInPhase('scan'); setScanned(false); }}><Text style={styles.walkInActionText}>Check out · Pay digitally</Text></TouchableOpacity>
+                  </>
+                )}
+              </View>
+            </View>
+          )}
+
+          {scanMode === 'walkin' && walkInPhase === 'settlement' && checkoutResult && (
+            <View style={styles.resultContainer}>
+              <View style={[styles.resultCard, { backgroundColor: colors.surface, alignItems: 'stretch' }]}>
+                <MaterialCommunityIcons name="check-circle-outline" size={42} color={colors.primaryDark} style={{ alignSelf: 'center' }} />
+                <Text style={[styles.walkInTitle, { color: colors.textPrimary }]}>Checked out</Text>
+                <Text style={[styles.walkInBody, { color: colors.textSecondary }]}>Actual use: {checkoutResult.durationMinutes ?? '—'} minutes</Text>
+                <Text style={[styles.walkInTotal, { color: colors.textPrimary }]}>₱{Number(checkoutResult.totalAmount || 0).toFixed(2)}</Text>
+                {selectedCheckoutMethod === 'cash' ? (
+                  <Text style={[styles.walkInBody, { color: colors.textSecondary, textAlign: 'center' }]}>Cash due to the host: ₱{Number(checkoutResult.cashDueAmount ?? checkoutResult.totalAmount ?? 0).toFixed(2)}</Text>
+                ) : (
+                  <>
+                    <Text style={[styles.walkInLabel, { color: colors.textPrimary }]}>Choose digital payment</Text>
+                    {checkoutResult.payment?.status === 'completed' ? <Text style={[styles.walkInBody, { color: colors.primary, textAlign: 'center' }]}>Digital payment complete</Text> : (['card', 'gcash', 'grab_pay', 'paymaya'] as const).map((method) => <TouchableOpacity key={method} disabled={paymentLoading} style={[styles.paymentOption, { borderColor: settlementMethod === method ? colors.primary : colors.border }]} onPress={() => handleWalkInPayment(method)}><Text style={[styles.walkInBody, { color: colors.textPrimary, textTransform: 'capitalize', flex: 1 }]}>{method === 'grab_pay' ? 'GrabPay' : method === 'paymaya' ? 'Maya' : method === 'gcash' ? 'GCash' : 'Card'}</Text>{paymentLoading && settlementMethod === method ? <ActivityIndicator color={colors.primary} /> : <MaterialCommunityIcons name="chevron-right" size={20} color={colors.textSecondary} />}</TouchableOpacity>)}
+                    {!!paymentError && <Text style={[styles.paymentError, { color: colors.error || '#ef4444' }]}>{paymentError}</Text>}
+                    <Text style={[styles.walkInBody, { color: colors.textSecondary, textAlign: 'center' }]}>Unpaid balance stays due. Retry a digital method if payment does not complete.</Text>
+                  </>
+                )}
+                <TouchableOpacity style={[styles.walkInAction, { backgroundColor: colors.primary, marginTop: spacing.md }]} onPress={() => navigation.navigate('MainTabs' as never)}><Text style={styles.walkInActionText}>Done</Text></TouchableOpacity>
+              </View>
+            </View>
+          )}
+
           {!scanResult.type && (
-            <View style={styles.viewfinderContainer}>
+            isCameraVisible ? <View style={styles.viewfinderContainer}>
               <Animated.View
                 style={[
                   styles.viewfinder,
@@ -696,7 +941,7 @@ export const QRScannerScreen: React.FC = () => {
                   </View>
                 )}
               </Animated.View>
-            </View>
+            </View> : null
           )}
 
           {scanResult.type && (
@@ -707,9 +952,12 @@ export const QRScannerScreen: React.FC = () => {
                   scanResult.type === 'success' ? styles.resultSuccess : styles.resultError,
                 ]}
               >
-                <Text style={styles.resultIcon}>
-                  {scanResult.type === 'success' ? '✓' : '✕'}
-                </Text>
+                <MaterialCommunityIcons
+                  name={scanResult.type === 'success' ? 'check-circle-outline' : 'alert-circle-outline'}
+                  size={48}
+                  color={colors.black}
+                  style={styles.resultIcon}
+                />
                 <Text
                   style={[
                     styles.resultTitle,
@@ -768,39 +1016,50 @@ export const QRScannerScreen: React.FC = () => {
             </View>
           )}
 
-          <View style={styles.instructionsContainer}>
+          {isCameraVisible && <View style={styles.instructionsContainer}>
             <Text style={styles.instructionsText}>{getInstructionText()}</Text>
-          </View>
+          </View>}
 
-          {!scanResult.type && (
+          {!scanResult.type && isCameraVisible && (
             <View style={styles.bottomControls}>
-              <TouchableOpacity style={styles.controlButton} onPress={handleFlashToggle}>
-                <Text style={styles.controlIcon}>{flashOn ? '⚡' : '🔦'}</Text>
+              <TouchableOpacity
+                accessibilityRole="switch"
+                accessibilityLabel="Camera flashlight"
+                accessibilityState={flashlightAccessibilityState}
+                style={styles.controlButton}
+                onPress={handleFlashToggle}
+              >
+                <MaterialCommunityIcons name={flashlightIcon} size={24} color={colors.white} style={styles.controlIcon} />
                 <Text style={styles.controlLabel}>Flash</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Scan QR code"
+                accessibilityState={{ busy: loading }}
                 style={styles.mainScanButton}
                 onPress={() => setScanned(false)}
               >
-                <View style={styles.scanButtonInner}>
-                  <Text style={styles.scanButtonIcon}>
-                    {loading ? '⏳' : '📷'}
-                  </Text>
-                </View>
+                {loading
+                  ? <ActivityIndicator color={colors.black} />
+                  : <MaterialCommunityIcons name="qrcode-scan" size={32} color={colors.black} />}
               </TouchableOpacity>
 
               <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
                 style={styles.controlButton}
-                onPress={() => navigation.goBack()}
+                onPress={() => scanMode === 'walkin' && walkInCheckoutScan
+                  ? (setWalkInCheckoutScan(false), setWalkInPhase('active'), setScanned(true))
+                  : navigation.goBack()}
               >
-                <Text style={styles.controlIcon}>✕</Text>
+                <MaterialCommunityIcons name="close" size={24} color={colors.white} style={styles.controlIcon} />
                 <Text style={styles.controlLabel}>Cancel</Text>
               </TouchableOpacity>
             </View>
           )}
 
-          {!scanResult.type && !loading && (
+          {isCameraVisible && !scanResult.type && !loading && (
             <View style={styles.manualEntryContainer}>
               <TouchableOpacity
                 style={styles.manualEntryToggle}

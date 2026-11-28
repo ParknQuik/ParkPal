@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,14 +11,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
+import type { StackNavigationProp } from '@react-navigation/stack';
 import { behaviorAPI, paymentAPI, marketplaceAPI } from '../services/api';
 import { useTheme } from '../context/ThemeContext';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { AppHeader } from '../components/AppHeader';
 import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
 import { AccountStanding } from '../components/AccountStanding';
-import { BehaviorStatus } from '../types';
+import { BehaviorStatus, RootStackParamList } from '../types';
 import { completePayMongoCheckout } from '../services/paymongoCheckout';
 import {
   getSuspensionAlertMessage,
@@ -26,23 +27,13 @@ import {
 } from '../utils/behaviorStatus';
 
 export const PaymentScreen: React.FC = () => {
-  const navigation = useNavigation() as any;
-  const route = useRoute();
+  const navigation = useNavigation<StackNavigationProp<RootStackParamList, 'Payment'>>();
+  const route = useRoute<RouteProp<RootStackParamList, 'Payment'>>();
   const { colors } = useTheme();
   const statusBarStyle = useStatusBarStyle();
-  const { bookingId, amount, spotId, spotName, spotAddress, startTime, endTime, createBookingOnSuccess, rentalMode, maxDuration, vehicleId } = route.params as {
-    bookingId?: number;
-    amount: number;
-    spotId?: number | string;
-    spotName?: string;
-    spotAddress?: string;
-    startTime?: string;
-    endTime?: string;
-    createBookingOnSuccess?: boolean;
-    rentalMode?: 'fixed' | 'open';
-    maxDuration?: number;
-    vehicleId?: number;
-  };
+  const { bookingId, amount, spotId, spotName, spotAddress, startTime, endTime, createBookingOnSuccess, rentalMode, maxDuration, vehicleId } = route.params;
+  const checkoutBookingId = useRef(bookingId);
+  const paymentInProgress = useRef(false);
 
   const [selectedPayment, setSelectedPayment] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -60,6 +51,10 @@ export const PaymentScreen: React.FC = () => {
   useEffect(() => {
     refreshBehaviorStatus().catch(() => undefined);
   }, []);
+
+  useEffect(() => navigation.addListener('beforeRemove', (event) => {
+    if (paymentInProgress.current) event.preventDefault();
+  }), [navigation]);
 
   const orderData = serverPricedAmount !== null ? {
     subtotal: serverPricedAmount,
@@ -88,7 +83,7 @@ export const PaymentScreen: React.FC = () => {
   };
 
   const createBookingIfNeeded = async (): Promise<number | undefined> => {
-    if (createBookingOnSuccess && !bookingId && spotId) {
+    if (createBookingOnSuccess && !checkoutBookingId.current && spotId) {
       const createResponse = await marketplaceAPI.createBookingMarketplace({
         slotId: Number(spotId),
         startTime: startTime!,
@@ -97,9 +92,9 @@ export const PaymentScreen: React.FC = () => {
         maxDuration: rentalMode === 'open' ? maxDuration : undefined,
         vehicleId,
       });
-      return extractBookingId(createResponse.data);
+      checkoutBookingId.current = extractBookingId(createResponse.data);
     }
-    return bookingId;
+    return checkoutBookingId.current;
   };
 
   const handleBack = () => {
@@ -107,23 +102,22 @@ export const PaymentScreen: React.FC = () => {
   };
 
   const handlePayNow = async () => {
-    if (!selectedPayment) return;
+    if (!selectedPayment || paymentInProgress.current) return;
+
+    paymentInProgress.current = true;
+    setLoading(true);
 
     const latestBehavior = await refreshBehaviorStatus().catch(() => behaviorStatus);
     if (latestBehavior?.isSuspended) {
       Alert.alert('Booking paused', getSuspensionAlertMessage({ response: { data: latestBehavior } }));
+      paymentInProgress.current = false;
+      setLoading(false);
       return;
     }
 
     if (selectedPayment === 'cash') {
       try {
-        setLoading(true);
-
-        let finalBookingId: number | undefined = bookingId;
-
-        if (createBookingOnSuccess && !bookingId && spotId) {
-          finalBookingId = await createBookingIfNeeded();
-        }
+        const finalBookingId = await createBookingIfNeeded();
 
         if (!finalBookingId) {
           throw new Error('Failed to create booking');
@@ -142,7 +136,8 @@ export const PaymentScreen: React.FC = () => {
           throw new Error('Booking confirmation is still pending. Please retry or check My Bookings.');
         }
 
-        navigation.navigate('PaymentSuccess', {
+        paymentInProgress.current = false;
+        navigation.replace('PaymentSuccess', {
           paymentId: confirmResponse.data.payment?.id || intentResponse.data.paymentId,
           bookingId: finalBookingId,
           amount: intentResponse.data.amount,
@@ -164,27 +159,24 @@ export const PaymentScreen: React.FC = () => {
         if (err.response?.status === 409) {
           navigation.navigate('PaymentFailed', {
             error: err.response?.data?.error || 'This slot is already booked for the selected time. Please go back and choose different times.',
-            bookingId: bookingId,
+            bookingId: checkoutBookingId.current,
           });
           return;
         }
 
         navigation.navigate('PaymentFailed', {
           error: err.response?.data?.error || err.message || 'Failed to confirm booking. Please try again.',
-          bookingId: bookingId,
+          bookingId: checkoutBookingId.current,
         });
         return;
       } finally {
+        paymentInProgress.current = false;
         setLoading(false);
       }
     }
 
-    let finalBookingId: number | undefined = bookingId;
-    setLoading(true);
     try {
-      if (createBookingOnSuccess && !bookingId && spotId) {
-        finalBookingId = await createBookingIfNeeded();
-      }
+      const finalBookingId = await createBookingIfNeeded();
 
       if (!finalBookingId) {
         throw new Error('Failed to create booking');
@@ -201,12 +193,15 @@ export const PaymentScreen: React.FC = () => {
       const status = confirmed.status;
       setPaymentStatus(status);
       if (status === 'completed' || status === 'authorized') {
-        navigation.navigate('PaymentSuccess', {
+        paymentInProgress.current = false;
+        navigation.replace('PaymentSuccess', {
           paymentId: confirmed.paymentId || intentResponse.data.paymentId || paymentIntentId,
           bookingId: finalBookingId, amount: verifiedAmount, spotName: spotName || 'Parking Spot',
           spotAddress: spotAddress || '', startTime: startTime || '', endTime: endTime || '',
           paymentMethod: selectedPayment, rentalMode,
         });
+      } else if (status === 'failed') {
+        navigation.navigate('PaymentFailed', { error: 'Payment failed. Please try again.', bookingId: finalBookingId });
       }
       return;
     } catch (err: any) {
@@ -226,9 +221,10 @@ export const PaymentScreen: React.FC = () => {
       }
       navigation.navigate('PaymentFailed', {
         error: err.response?.data?.error || err.message || 'Payment failed',
-        bookingId: finalBookingId,
+        bookingId: checkoutBookingId.current,
       });
     } finally {
+      paymentInProgress.current = false;
       setLoading(false);
     }
   };

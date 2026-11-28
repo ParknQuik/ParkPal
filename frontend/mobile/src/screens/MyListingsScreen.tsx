@@ -138,6 +138,27 @@ export const MyListingsScreen: React.FC = () => {
     }
   }, []);
 
+  const handleConfirmWalkInClear = useCallback((session: any) => {
+    Alert.alert(
+      'Confirm space is clear',
+      `Confirm that ${session.user?.name || session.driver?.name || session.driverName || 'the driver'} has left this space. This will release the listing.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Confirm clear',
+          onPress: async () => {
+            try {
+              await marketplaceAPI.confirmWalkInClear(Number(session.id));
+              await fetchData();
+            } catch (error: any) {
+              Alert.alert('Unable to update space', error.response?.data?.error || 'Please try again.');
+            }
+          },
+        },
+      ],
+    );
+  }, [fetchData]);
+
   const handleFilterPress = useCallback(async () => {
     await haptics.light();
   }, []);
@@ -319,6 +340,17 @@ export const MyListingsScreen: React.FC = () => {
       color: colors.textSecondary,
       flex: 1,
     },
+    clearWalkInButton: {
+      marginTop: spacing.sm,
+      marginBottom: spacing.md,
+      padding: spacing.sm,
+      borderRadius: 10,
+      backgroundColor: `${colors.primary}12`,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    clearWalkInText: { ...typography.caption, color: colors.primary, fontWeight: '700', flex: 1 },
     listingActions: {
       flexDirection: 'row',
       gap: spacing.sm,
@@ -567,6 +599,18 @@ export const MyListingsScreen: React.FC = () => {
                       <MaterialIcons name="location-on" size={16} color={colors.textSecondary} />
                       <Text style={styles.locationText} numberOfLines={1}>{listing.address}</Text>
                     </View>
+                    {(listing.activeWalkInSessions || []).map((session: any) => (
+                      <TouchableOpacity
+                        key={`walk-in-${session.id}`}
+                        style={styles.clearWalkInButton}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Confirm walk-in rental space clear${session.overdueAt ? ', overdue' : ''}`}
+                        onPress={() => handleConfirmWalkInClear(session)}
+                      >
+                        <MaterialCommunityIcons name={session.overdueAt ? 'alert-circle-outline' : 'account-clock-outline'} size={16} color={colors.primary} />
+                        <Text style={styles.clearWalkInText}>{session.overdueAt ? 'Overdue rental · ' : 'Active walk-in · '}Confirm space is clear</Text>
+                      </TouchableOpacity>
+                    ))}
                     <View style={styles.listingActions}>
                       <TouchableOpacity
                         style={[
@@ -594,7 +638,13 @@ export const MyListingsScreen: React.FC = () => {
                           if (isActive) {
                             Alert.alert('Listing Options', listing.title || listing.address, [
                               { text: 'Show QR Code', onPress: () => handleShowQR(listing) },
-                              { text: 'Toggle Availability', onPress: () => handleToggleAvailability(listing.id, listing.availability) },
+                              ...(listing.activeWalkInSessions || []).map((session: any) => ({
+                                text: `${session.overdueAt ? 'Overdue · ' : ''}Confirm ${session.user?.name || session.driver?.name || session.driverName || 'driver'} has left`,
+                                onPress: () => handleConfirmWalkInClear(session),
+                              })),
+                              ...(listing.pauseBlocked
+                                ? [{ text: 'Why Pause is unavailable', onPress: () => Alert.alert('Pause unavailable', listing.pauseBlockedReason || 'This listing has an upcoming or active booking.') }]
+                                : [{ text: 'Pause Listing', onPress: () => handleToggleAvailability(listing.id, listing.availability) }]),
                               { text: 'Delete', style: 'destructive', onPress: () => handleDeleteListing(listing.id) },
                               { text: 'Cancel', style: 'cancel' },
                             ]);

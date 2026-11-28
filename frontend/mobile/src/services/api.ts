@@ -12,6 +12,10 @@ import type {
   ReferralStats,
 } from '../types';
 
+export type QRCheckoutRequest =
+  | { qrData: string; bookingId: number; sessionId?: never }
+  | { qrData: string; sessionId: number; bookingId?: never; paymentMethod?: 'cash' | 'digital' };
+
 // Create axios instance
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -216,8 +220,17 @@ export const marketplaceAPI = {
   qrCheckIn: (data: { qrData: string; bookingId?: number; userLat: number; userLon: number }) =>
     api.post('/marketplace/qr/checkin', data),
 
-  qrCheckOut: (data: { sessionId: number }) =>
+  qrCheckOut: (data: QRCheckoutRequest) =>
     api.post('/marketplace/qr/checkout', data),
+
+  previewWalkIn: (data: { qrData: string; userLat: number; userLon: number }) =>
+    api.post('/marketplace/qr/walk-in/preview', data),
+
+  startWalkIn: (data: { qrData: string; userLat: number; userLon: number; vehicleId: number; expectedHourlyRate: number }) =>
+    api.post('/marketplace/qr/walk-in/start', data),
+
+  confirmWalkInClear: (sessionId: number) =>
+    api.post(`/marketplace/host/sessions/${sessionId}/confirm-clear`, {}),
 
   // Reviews
   createReview: (data: {
@@ -291,7 +304,8 @@ export const behaviorAPI = {
 export const paymentAPI = {
   // Create payment intent for booking
   createPaymentIntent: (data: {
-    bookingId: number;
+    bookingId?: number;
+    sessionId?: number;
     paymentMethod: 'cash' | 'gcash' | 'card' | 'grab_pay' | 'paymaya';
   }) => api.post('/payments/intent', data),
 

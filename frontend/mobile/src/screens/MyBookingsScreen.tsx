@@ -26,6 +26,7 @@ import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
 import { AppHeader } from '../components/AppHeader';
 import { ListLoadingState, RetryableFailureState } from '../components/ListState';
 import { getCheckInAvailability } from '../utils/checkInWindow';
+import { getWalkInResumeParams } from '../utils/walkInRental';
 
 const PRIMARY = '#10b77f';
 
@@ -74,8 +75,6 @@ const getActionButtonText = (status: string) => {
     case 'confirmed':
     case 'active':
       return 'View Details';
-    case 'completed':
-      return 'Rate';
     default:
       return 'View Details';
   }
@@ -246,8 +245,9 @@ export const MyBookingsScreen: React.FC = () => {
       setExtendModalVisible(false);
       await fetchBookings(); // Refresh bookings list
     } catch (err: any) {
-      ;
-      Alert.alert('Extension Failed', err.response?.data?.error || 'Failed to extend booking. Please try again.');
+      const refundStatus = err.response?.data?.refundStatus;
+      const message = err.response?.data?.error || 'Failed to extend booking. Please try again.';
+      Alert.alert('Extension Failed', refundStatus ? `${message}\nRefund status: ${String(refundStatus).replace(/_/g, ' ')}.` : message);
     } finally {
       setExtending(false);
     }
@@ -269,6 +269,11 @@ export const MyBookingsScreen: React.FC = () => {
   const handleScanQR = useCallback(
     (booking: any) => {
       const mode = booking.status === 'active' ? 'checkout' : 'checkin';
+      const walkInResumeParams = getWalkInResumeParams(booking);
+      if (mode === 'checkout' && walkInResumeParams) {
+        navigation.navigate('QRScanner', walkInResumeParams);
+        return;
+      }
       navigation.navigate('QRScanner', {
         mode,
         bookingId: booking.id,
@@ -914,7 +919,7 @@ export const MyBookingsScreen: React.FC = () => {
               </View>
               <View style={styles.cardActions}>
                 {/* Row 1: QR + Extend (only for confirmed/active) */}
-                {(booking.status === 'confirmed' || (booking.status === 'active' && new Date(booking.startTime).getTime() > now)) && (
+                {(booking.status === 'confirmed' || booking.status === 'active') && (
                   <View style={styles.cardActionsRow}>
                     <TouchableOpacity
                       style={[
@@ -939,14 +944,13 @@ export const MyBookingsScreen: React.FC = () => {
                         <Text style={styles.extendButtonText}>Extend</Text>
                       </TouchableOpacity>
                     )}
-                    <TouchableOpacity
-                      style={[styles.actionButton, { backgroundColor: buttonColor }]}
-                      onPress={() => handleAction(booking)}
-                    >
-                      <Text style={styles.actionButtonText}>{buttonText}</Text>
-                      <MaterialCommunityIcons name="chevron-right" size={16} color="#fff" />
-                    </TouchableOpacity>
                   </View>
+                )}
+                {(booking.status === 'confirmed' || booking.status === 'active') && (
+                  <TouchableOpacity style={[styles.actionButton, { backgroundColor: buttonColor }]} onPress={() => handleAction(booking)}>
+                    <Text style={styles.actionButtonText}>{buttonText}</Text>
+                    <MaterialCommunityIcons name="chevron-right" size={16} color="#fff" />
+                  </TouchableOpacity>
                 )}
                 {/* Row for completed/cancelled: just the action button */}
                 {(booking.status !== 'confirmed' && booking.status !== 'active') && (

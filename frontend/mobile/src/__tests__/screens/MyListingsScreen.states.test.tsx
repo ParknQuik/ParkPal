@@ -169,7 +169,7 @@ describe('MyListingsScreen states', () => {
       _message?: string,
       buttons?: AlertButton[],
     ) => {
-      const toggleButton = buttons?.find((button) => button.text === 'Toggle Availability');
+      const toggleButton = buttons?.find((button) => button.text === 'Pause Listing');
       toggleButton?.onPress?.();
     }) as any);
     marketplaceAPI.toggleListingAvailability.mockResolvedValue({
@@ -200,6 +200,21 @@ describe('MyListingsScreen states', () => {
       expect(marketplaceAPI.toggleListingAvailability).toHaveBeenCalledWith(22, false);
     });
 
+    alertSpy.mockRestore();
+  });
+
+  it('removes Pause when a listing has an upcoming or active booking', async () => {
+    const { marketplaceAPI } = require('../../services/api');
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    setMarketplaceState({ myListings: [{ id: 23, title: 'Booked driveway', address: 'Main Street',
+      pricePerHour: 90, photos: [], availability: true, pauseBlocked: true,
+      pauseBlockedReason: 'A confirmed future booking prevents pausing' }], loading: false, error: null });
+    const { getByText } = await render(<MyListingsScreen />);
+    await fireEvent.press(getByText('more-horiz'));
+    const options = alertSpy.mock.calls[alertSpy.mock.calls.length - 1]?.[2] || [];
+    expect(options.some((button: AlertButton) => button.text === 'Pause Listing')).toBe(false);
+    expect(options.some((button: AlertButton) => button.text === 'Why Pause is unavailable')).toBe(true);
+    expect(marketplaceAPI.toggleListingAvailability).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 

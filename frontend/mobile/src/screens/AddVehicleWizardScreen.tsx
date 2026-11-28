@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import Svg, { Circle, Path } from 'react-native-svg';
 import { useAppDispatch, useAppSelector } from '../store';
 import {
   getVehicles,
@@ -419,55 +420,12 @@ const createStyles = (colors: ReturnType<typeof useTheme>['colors']) =>
       alignItems: 'center',
     },
     carPreviewContainer: {
+      alignSelf: 'stretch',
       alignItems: 'center',
-      padding: spacing.lg,
+      paddingVertical: spacing.sm,
     },
-    carBody: {
-      width: 200,
-      height: 80,
-      borderRadius: 20,
-      position: 'relative',
-      borderWidth: 2,
-      borderColor: colors.borderDark,
-      overflow: 'hidden',
-    },
-    carWindow: {
-      position: 'absolute',
-      top: 10,
-      left: 20,
-      right: 20,
-      height: 30,
-      backgroundColor: colors.surfaceDark,
-      borderRadius: 10,
-      opacity: 0.8,
-    },
-    carRoof: {
-      position: 'absolute',
-      top: 5,
-      left: 30,
-      right: 30,
-      height: 15,
-      backgroundColor: colors.surfaceDark,
-      borderRadius: 8,
-      opacity: 0.8,
-    },
-    carWheel: {
-      position: 'absolute',
-      bottom: -10,
-      width: 30,
-      height: 30,
-      borderRadius: 15,
-      backgroundColor: colors.borderDark,
-      borderWidth: 3,
-      borderColor: colors.textTertiary,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    wheelInner: {
-      width: 12,
-      height: 12,
-      borderRadius: 6,
-      backgroundColor: colors.textTertiary,
+    previewIllustration: {
+      alignSelf: 'stretch',
     },
     carPreviewLabel: {
       ...typography.body,
@@ -571,20 +529,51 @@ const createStyles = (colors: ReturnType<typeof useTheme>['colors']) =>
     },
   });
 
-// Car preview component
-const CarPreview: React.FC<{ color: CarColor; styles: ReturnType<typeof createStyles>; colors: ReturnType<typeof useTheme>['colors'] }> = ({ color, styles, colors }) => {
+const CarPreview: React.FC<{
+  color: CarColor;
+  styles: ReturnType<typeof createStyles>;
+  colors: ReturnType<typeof useTheme>['colors'];
+}> = ({ color, styles, colors }) => {
+  const outline = colors.textSecondary;
   return (
     <View style={styles.carPreviewContainer}>
-      <View style={[styles.carBody, { backgroundColor: color.hex }]}>
-        <View style={styles.carWindow}>
-          <View style={styles.carRoof} />
-        </View>
-        <View style={styles.carWheel}>
-          <View style={styles.wheelInner} />
-        </View>
-        <View style={[styles.carWheel, { left: 100 }]}>
-          <View style={styles.wheelInner} />
-        </View>
+      <View
+        style={styles.previewIllustration}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        <Svg accessible={false} width="100%" height={106} viewBox="0 0 260 106">
+          <Path
+            testID="vehicle-preview-body"
+            d="M13 72V61c0-7 5-12 13-14l21-5 26-18c10-7 22-10 37-10h29c16 0 27 5 39 15l22 18 30 5c12 2 18 8 18 19v11h-23a20 20 0 0 0-40 0H76a20 20 0 0 0-40 0H22c-5 0-9-4-9-10Z"
+            fill={color.hex}
+            stroke={outline}
+            strokeWidth={2.5}
+            strokeLinejoin="round"
+          />
+          <Path
+            d="M59 44l19-14c8-6 18-9 32-9h8v23Zm67 0V21h13c14 0 24 4 35 13l12 10Z"
+            fill={colors.textTertiary}
+            stroke={outline}
+            strokeWidth={2}
+            strokeLinejoin="round"
+          />
+          <Path
+            d="M122 50v25m-21-21h10m51 0h10"
+            fill="none"
+            stroke={outline}
+            strokeWidth={1.8}
+            strokeLinecap="round"
+          />
+          <Path d="M16 59h11" stroke={colors.error} strokeWidth={3} strokeLinecap="round" />
+          <Path d="M228 60h13" stroke={colors.secondary} strokeWidth={3} strokeLinecap="round" />
+          {[56, 205].map((cx) => (
+            <React.Fragment key={cx}>
+              <Circle cx={cx} cy={82} r={15} fill={colors.surfaceDark} stroke={outline} strokeWidth={2} />
+              <Circle cx={cx} cy={82} r={6} fill={colors.textTertiary} />
+            </React.Fragment>
+          ))}
+        </Svg>
       </View>
       <Text style={styles.carPreviewLabel}>{color.name}</Text>
     </View>
@@ -636,12 +625,14 @@ const Step1Selection: React.FC<{
   model: string;
   setModel: (model: string) => void;
   styles: ReturnType<typeof createStyles>;
-}> = ({ year, setYear, make, setMake, model, setModel, styles }) => {
+  colors: ReturnType<typeof useTheme>['colors'];
+}> = ({ year, setYear, make, setMake, model, setModel, styles, colors }) => {
   const [showYearPicker, setShowYearPicker] = useState(false);
   const [showMakePicker, setShowMakePicker] = useState(false);
   const [showModelPicker, setShowModelPicker] = useState(false);
 
   const selectedMake = CAR_MAKES.find((m) => m.id === make);
+  const brandLabel = make ? `Brand: ${selectedMake?.name || make}` : 'Select Brand *';
   const availableModels = selectedMake?.models || [];
 
   const isValid = year && make && model;
@@ -650,7 +641,7 @@ const Step1Selection: React.FC<{
     <View style={styles.stepContent}>
       <Text style={styles.stepTitle}>Select Your Vehicle</Text>
       <Text style={styles.stepDescription}>
-        Choose the year, make, and model of your vehicle
+        Choose the year, brand, and model of your vehicle
       </Text>
 
       {/* Year Selector */}
@@ -663,14 +654,17 @@ const Step1Selection: React.FC<{
         </Text>
       </TouchableOpacity>
 
-      {/* Make Selector */}
+      {/* Brand Selector */}
       <TouchableOpacity
         style={[styles.selectorButton, make && styles.selectorButtonFilled]}
         onPress={() => setShowMakePicker(true)}
+        accessibilityRole="button"
+        accessibilityLabel={make ? brandLabel : 'Select Brand, required'}
       >
         <Text style={[styles.selectorLabel, make && styles.selectorLabelFilled]}>
-          {make ? `Make: ${selectedMake?.name || make}` : 'Select Make *'}
+          {brandLabel}
         </Text>
+        <MaterialCommunityIcons name="car-side" size={22} color={make ? colors.primary : colors.textSecondary} accessible={false} />
       </TouchableOpacity>
 
       {/* Model Selector - disabled until make is selected */}
@@ -735,7 +729,7 @@ const Step1Selection: React.FC<{
         </SafeAreaView>
       </Modal>
 
-      {/* Make Picker Modal */}
+      {/* Brand Picker Modal */}
       <Modal
         visible={showMakePicker}
         animationType="slide"
@@ -747,7 +741,7 @@ const Step1Selection: React.FC<{
             <TouchableOpacity onPress={() => setShowMakePicker(false)}>
               <Text style={styles.cancelText}>Cancel</Text>
             </TouchableOpacity>
-            <Text style={styles.modalTitle}>Select Make</Text>
+            <Text style={styles.modalTitle} accessibilityRole="header">Select Brand</Text>
             <View style={{ width: 60 }} />
           </View>
           <FlatList
@@ -818,7 +812,7 @@ const Step1Selection: React.FC<{
 
       {!isValid && (
         <Text style={styles.validationHint}>
-          Please select year, make, and model to continue
+          Please select year, brand, and model to continue
         </Text>
       )}
     </View>
@@ -849,6 +843,9 @@ const Step2Color: React.FC<{
         {CAR_COLORS.map((color) => (
           <TouchableOpacity
             key={color.hex}
+            accessibilityRole="button"
+            accessibilityLabel={color.name}
+            accessibilityState={{ selected: selectedColor?.hex === color.hex }}
             style={[
               styles.colorSwatch,
               { backgroundColor: color.hex },
@@ -1202,6 +1199,7 @@ export const AddVehicleWizardScreen: React.FC = () => {
             model={model}
             setModel={setModel}
             styles={styles}
+            colors={colors}
           />
         );
       case 2:
