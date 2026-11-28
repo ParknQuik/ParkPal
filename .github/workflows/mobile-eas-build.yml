@@ -97,8 +97,7 @@ jobs:
           echo ""
           echo "View build status at: https://expo.dev"
           echo ""
-          echo "Note: API keys are loaded from EAS Secrets"
-          echo "      (not from .env files)"
+          echo "Maps keys are loaded from the EAS environment selected by the build profile."
 
       - name: Comment on PR (if applicable)
         if: github.event_name == 'pull_request'
@@ -117,6 +116,6 @@ jobs:
 
               View build status at [Expo Dashboard](https://expo.dev)
 
-              > 📝 Note: Google Maps API keys are securely loaded from EAS Secrets
+              > Maps keys are loaded from the EAS environment selected by the build profile.
               `
             })

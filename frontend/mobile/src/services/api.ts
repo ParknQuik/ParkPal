@@ -51,12 +51,12 @@ api.interceptors.response.use(
     if (error.response) {
       if (error.response.status === 401 && error.config?.headers?.Authorization) {
         const sentAuthorization = error.config.headers.Authorization;
-        const currentToken = await sessionStorage.getToken();
-        if (currentToken && sentAuthorization === `Bearer ${currentToken}`) {
-          await sessionStorage.clear();
+        const sentToken = typeof sentAuthorization === 'string' ? /^Bearer (.+)$/.exec(sentAuthorization)?.[1] : undefined;
+        if (sentToken && await sessionStorage.clear(sentToken)) {
           const { store } = await import('../store');
           const { sessionInvalidated } = await import('../store/slices/authSlice');
-          store.dispatch(sessionInvalidated());
+          const currentToken = store.getState().auth.token;
+          if (!currentToken || currentToken === sentToken) store.dispatch(sessionInvalidated());
         }
       }
     }

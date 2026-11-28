@@ -100,10 +100,9 @@ Each developer needs to:
    EXPO_PUBLIC_BACKEND_HOSTNAME=Johns-MacBook-Pro
    ```
 
-4. **Add API keys**:
+4. **Sync Maps keys** from the repository root:
    ```bash
-   GOOGLE_MAPS_API_KEY_IOS=your_ios_key
-   GOOGLE_MAPS_API_KEY_ANDROID=your_android_key
+   npm run maps:sync -- --target local --apply
    ```
 
 **No IP addresses to manage!** Each developer's setup works independently.
@@ -313,8 +312,8 @@ EXPO_PUBLIC_API_URL=http://[YOUR_IP]:3001/api/v1
 |----------|---------|---------|
 | `EXPO_PUBLIC_API_URL` | Override backend URL | `http://localhost:3001/api/v1` |
 | `EXPO_PUBLIC_ENV` | Environment name | `development` |
-| `GOOGLE_MAPS_API_KEY_IOS` | Google Maps (iOS) | `AIzaSy...` |
-| `GOOGLE_MAPS_API_KEY_ANDROID` | Google Maps (Android) | `AIzaSy...` |
+| `GOOGLE_MAPS_API_KEY_IOS` | Google Maps (iOS) | Managed by `maps:sync` |
+| `GOOGLE_MAPS_API_KEY_ANDROID` | Google Maps (Android) | Managed by `maps:sync` |
 
 ---
 

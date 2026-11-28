@@ -43,7 +43,7 @@ jobs:
           cd frontend/mobile
 
           # Search for potential API key patterns (excluding config files and docs)
-          if grep -r --exclude-dir={node_modules,.expo,dist} \
+          if grep -rl --exclude-dir={node_modules,.expo,dist} \
                      --exclude={"*.md","*.json","app.config.js",".env.*"} \
                      -E "AIza[0-9A-Za-z_-]{35}" .; then
             echo "❌ ERROR: Potential hardcoded Google Maps API key found!"

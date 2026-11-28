@@ -66,4 +66,29 @@ describe('sessionStorage', () => {
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith('parkpal.auth.user', '{"id":2,"profileImageUrl":"photo.jpg"}');
     expect(SecureStore.setItemAsync).not.toHaveBeenCalledWith('parkpal.auth.token', expect.anything());
   });
+
+  it('does not update or clear storage using an account token replaced during a save', async () => {
+    await sessionStorage.save('original-token', { id: 1 }, false);
+    const save = sessionStorage.save('replacement-token', { id: 2 }, false);
+    const update = sessionStorage.updateUser({ id: 1, name: 'Old account' }, 'original-token');
+    const expire = sessionStorage.clear('original-token');
+
+    await save;
+    await expect(update).resolves.toBe(false);
+    await expect(expire).resolves.toBe(false);
+    expect(await sessionStorage.getUser()).toBe('{"id":2}');
+    expect(await sessionStorage.getToken()).toBe('replacement-token');
+  });
+
+  it('discards a refresh based on a stored profile a queued edit replaced', async () => {
+    const previousUser = { id: 1, profileImageUrl: 'old-photo.jpg' };
+    const newUser = { id: 1, profileImageUrl: 'new-photo.jpg' };
+    await sessionStorage.save('session-token', previousUser, false);
+    const edit = sessionStorage.updateUser(newUser);
+    const refresh = sessionStorage.updateUser(previousUser, 'session-token', previousUser);
+
+    await edit;
+    await expect(refresh).resolves.toBe(false);
+    expect(await sessionStorage.getUser()).toBe(JSON.stringify(newUser));
+  });
 });

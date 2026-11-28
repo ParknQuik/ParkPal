@@ -1,4 +1,4 @@
-import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
+import { createSlice, createAsyncThunk, original, PayloadAction } from '@reduxjs/toolkit';
 import { REHYDRATE } from 'redux-persist';
 import { AuthState, User } from '../../types';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -92,6 +92,31 @@ export const checkAuth = createAsyncThunk('auth/checkAuth', async () => {
 
   throw new Error('Not authenticated');
 });
+
+export const refreshCurrentProfile = createAsyncThunk(
+  'auth/refreshCurrentProfile',
+  async (_, { getState }) => {
+    const { user, token } = (getState() as { auth: AuthState }).auth;
+    if (!user || !token) return null;
+    const currentUser = () => {
+      const auth = (getState() as { auth: AuthState }).auth;
+      return auth.token === token ? auth.user : null;
+    };
+
+    try {
+      const response = await authAPI.getCurrentUser();
+      if (currentUser() !== user || String(response.data?.id) !== String(user.id)) return null;
+      const updatedUser = { ...user, ...response.data, id: user.id } as User;
+      const stored = await sessionStorage.updateUser(updatedUser, token, user);
+      return stored ? { user: updatedUser, token, previousUser: user } : null;
+    } catch (error) {
+      if (currentUser() !== user || (error as { response?: { status?: number } }).response?.status === 401) {
+        return null;
+      }
+      throw new Error(normalizeAuthError(error, 'Unable to refresh your profile'));
+    }
+  }
+);
 
 export const updateUserProfile = createAsyncThunk(
   'auth/updateProfile',
@@ -224,6 +249,12 @@ const authSlice = createSlice({
       state.isAuthenticated = false;
       state.user = null;
       state.token = null;
+    });
+
+    builder.addCase(refreshCurrentProfile.fulfilled, (state, { payload }) => {
+      if (payload && state.token === payload.token && original(state)?.user === payload.previousUser) {
+        state.user = payload.user;
+      }
     });
 
     // Update Profile

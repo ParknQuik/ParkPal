@@ -18,6 +18,25 @@
  * - EXPO_PUBLIC_ENV: Environment name (development, staging, production)
  */
 
+const { withPodfile } = require('expo/config-plugins');
+
+function withGoogleSignInModuleHeaders(config) {
+  return withPodfile(config, (nativeConfig) => {
+    const modules = ['GoogleUtilities', 'RecaptchaInterop'];
+    const podfile = nativeConfig.modResults.contents;
+    const declarations = modules
+      .filter((name) => !podfile.includes(`pod '${name}', :modular_headers => true`))
+      .map((name) => `  pod '${name}', :modular_headers => true\n`)
+      .join('');
+    // AppCheckCore imports these Objective-C pods from Swift.
+    nativeConfig.modResults.contents = podfile.replace(
+      /^(\s*config = use_native_modules!\(config_command\))/m,
+      `${declarations}$1`,
+    );
+    return nativeConfig;
+  });
+}
+
 // Load environment variables from .env.local (priority) then .env
 require('dotenv').config({ path: '.env.local' });
 require('dotenv').config();
@@ -101,9 +120,9 @@ if (missingVars.length > 0) {
     console.error(`   - ${varName}`);
   });
   if (IS_EAS_BUILD) {
-    console.error('\n📝 Configure these in EAS environment variables for this build profile, then rebuild.\n');
+    console.error('\nSync Maps keys for this build profile’s EAS environment. See docs/GOOGLE_MAPS_SETUP.md.\n');
   } else {
-    console.error('\n📝 Please add these to .env.local\n');
+    console.error('\nFrom the repository root, run npm run maps:sync -- --target local --apply.\n');
   }
 
   // For development, we'll use placeholder values with a warning
@@ -167,9 +186,6 @@ module.exports = {
       infoPlist: {
         NSMotionUsageDescription: 'ParknQuik uses motion activity, while you opt in and the app is open, to estimate circling time in verified commercial parking areas.',
       },
-      config: {
-        googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY_IOS || 'YOUR_IOS_API_KEY_HERE',
-      },
     },
 
     android: {
@@ -188,11 +204,6 @@ module.exports = {
         'WRITE_EXTERNAL_STORAGE',
       ],
       usesCleartextTraffic: ENV === 'development', // Only for development
-      config: {
-        googleMaps: {
-          apiKey: process.env.GOOGLE_MAPS_API_KEY_ANDROID || 'YOUR_ANDROID_API_KEY_HERE',
-        },
-      },
     },
 
     web: {
@@ -203,6 +214,14 @@ module.exports = {
 
     plugins: [
       'expo-location',
+      withGoogleSignInModuleHeaders,
+      [
+        'react-native-maps',
+        {
+          iosGoogleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY_IOS || 'YOUR_IOS_API_KEY_HERE',
+          androidGoogleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY_ANDROID || 'YOUR_ANDROID_API_KEY_HERE',
+        },
+      ],
       [
         'expo-image-picker',
         {

@@ -5,6 +5,7 @@
 #
 # This script helps you configure environment-specific secrets in EAS
 # (Expo Application Services) for building mobile apps.
+# Set Maps keys through the repository's maps:sync command.
 #
 # Usage:
 #   ./scripts/setup-eas-secrets.sh [environment]
@@ -90,20 +91,6 @@ setup_environment() {
         return 1
     fi
 
-    # Prompt for iOS API key
-    read -p "Enter Google Maps API Key for iOS ($env): " ios_key
-    if [ -z "$ios_key" ]; then
-        print_error "iOS API key cannot be empty"
-        return 1
-    fi
-
-    # Prompt for Android API key
-    read -p "Enter Google Maps API Key for Android ($env): " android_key
-    if [ -z "$android_key" ]; then
-        print_error "Android API key cannot be empty"
-        return 1
-    fi
-
     read -p "Enter Google Web OAuth Client ID for $env: " google_web_client_id
     if [ -z "$google_web_client_id" ]; then
         print_error "Google Web OAuth Client ID cannot be empty"
@@ -136,20 +123,6 @@ setup_environment() {
         --value "$api_url" \
         --type string \
         --force || print_warning "Failed to set API URL secret"
-
-    # iOS API Key
-    eas secret:create --scope project \
-        --name "GOOGLE_MAPS_API_KEY_IOS${suffix}" \
-        --value "$ios_key" \
-        --type string \
-        --force || print_warning "Failed to set iOS API key secret"
-
-    # Android API Key
-    eas secret:create --scope project \
-        --name "GOOGLE_MAPS_API_KEY_ANDROID${suffix}" \
-        --value "$android_key" \
-        --type string \
-        --force || print_warning "Failed to set Android API key secret"
 
     eas secret:create --scope project \
         --name "EXPO_PUBLIC_GOOGLE_CLIENT_ID${suffix}" \
@@ -197,8 +170,6 @@ delete_environment_secrets() {
     fi
 
     eas secret:delete --name "EXPO_PUBLIC_API_URL${suffix}" || true
-    eas secret:delete --name "GOOGLE_MAPS_API_KEY_IOS${suffix}" || true
-    eas secret:delete --name "GOOGLE_MAPS_API_KEY_ANDROID${suffix}" || true
     eas secret:delete --name "EXPO_PUBLIC_GOOGLE_CLIENT_ID${suffix}" || true
     eas secret:delete --name "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID${suffix}" || true
     eas secret:delete --name "GOOGLE_IOS_URL_SCHEME${suffix}" || true

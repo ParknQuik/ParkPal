@@ -13,7 +13,7 @@
 #   1. Checks prerequisites (Node.js, npm)
 #   2. Installs dependencies
 #   3. Creates .env.local from template
-#   4. Prompts for API keys (optional)
+#   4. Prompts for the local backend URL (optional)
 #   5. Validates configuration
 #   6. Provides next steps
 ###############################################################################
@@ -151,7 +151,7 @@ create_env_file() {
     fi
 
     print_info "Creating .env.local from template..."
-    cp .env.example .env.local
+    (umask 077; cp .env.example .env.local)
     print_success ".env.local created"
 
     # Ask if user wants to configure now
@@ -162,7 +162,7 @@ create_env_file() {
         configure_env_interactive
     else
         print_info "You can configure .env.local later by editing it manually"
-        print_info "See GOOGLE_MAPS_SETUP.md for detailed instructions"
+        print_info "See ../../docs/GOOGLE_MAPS_SETUP.md for Maps setup"
     fi
 }
 
@@ -182,16 +182,6 @@ configure_env_interactive() {
     # Construct API URL
     api_url="http://${local_ip}:3001/api/v1"
 
-    # Get API keys
-    echo ""
-    print_info "Google Maps API Keys"
-    echo "   If you don't have keys yet, press Enter to skip"
-    echo "   See GOOGLE_MAPS_SETUP.md for how to create keys"
-    echo ""
-
-    read -p "iOS API Key (or press Enter to skip): " ios_key
-    read -p "Android API Key (or press Enter to skip): " android_key
-
     # Update .env.local
     print_info "Updating .env.local..."
 
@@ -199,31 +189,13 @@ configure_env_interactive() {
     if [[ "$OSTYPE" == "darwin"* ]]; then
         # macOS
         sed -i '' "s|EXPO_PUBLIC_API_URL=.*|EXPO_PUBLIC_API_URL=$api_url|" .env.local
-        if [ -n "$ios_key" ]; then
-            sed -i '' "s|GOOGLE_MAPS_API_KEY_IOS=.*|GOOGLE_MAPS_API_KEY_IOS=$ios_key|" .env.local
-        fi
-        if [ -n "$android_key" ]; then
-            sed -i '' "s|GOOGLE_MAPS_API_KEY_ANDROID=.*|GOOGLE_MAPS_API_KEY_ANDROID=$android_key|" .env.local
-        fi
     else
         # Linux
         sed -i "s|EXPO_PUBLIC_API_URL=.*|EXPO_PUBLIC_API_URL=$api_url|" .env.local
-        if [ -n "$ios_key" ]; then
-            sed -i "s|GOOGLE_MAPS_API_KEY_IOS=.*|GOOGLE_MAPS_API_KEY_IOS=$ios_key|" .env.local
-        fi
-        if [ -n "$android_key" ]; then
-            sed -i "s|GOOGLE_MAPS_API_KEY_ANDROID=.*|GOOGLE_MAPS_API_KEY_ANDROID=$android_key|" .env.local
-        fi
     fi
 
     print_success "Environment configured!"
 
-    if [ -z "$ios_key" ] || [ -z "$android_key" ]; then
-        echo ""
-        print_warning "API keys not set. Maps won't work until you add them."
-        print_info "Edit .env.local to add your Google Maps API keys"
-        print_info "See GOOGLE_MAPS_SETUP.md for instructions"
-    fi
 }
 
 # Validate setup
@@ -259,15 +231,13 @@ print_next_steps() {
     echo "   Or scan the QR code with Expo Go app"
     echo ""
 
-    if [ ! -s ".env.local" ] || grep -q "YOUR_.*_API_KEY_HERE" .env.local 2>/dev/null; then
-        echo "${YELLOW}⚠  Important:${NC} Add your Google Maps API keys to ${CYAN}.env.local${NC}"
-        echo "   See ${CYAN}GOOGLE_MAPS_SETUP.md${NC} for detailed instructions"
-        echo ""
-    fi
+    echo "For first-time Maps setup, run from the repository root:"
+    echo "   ${CYAN}npm run maps:sync -- --target local --apply${NC}"
+    echo ""
 
     echo "${GREEN}📚 Documentation:${NC}"
     echo "   • ${CYAN}QUICK_START.md${NC} - Quick onboarding guide"
-    echo "   • ${CYAN}GOOGLE_MAPS_SETUP.md${NC} - API key setup instructions"
+    echo "   • ${CYAN}../../docs/GOOGLE_MAPS_SETUP.md${NC} - API key setup instructions"
     echo "   • ${CYAN}ENV_SETUP_README.md${NC} - Environment configuration reference"
     echo ""
 

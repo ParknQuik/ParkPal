@@ -4,9 +4,13 @@ import authReducer, {
   signup,
   logout,
   checkAuth,
+  refreshCurrentProfile,
   updateUserProfile,
   applyUploadedProfile,
   clearError,
+  setToken,
+  setUser,
+  sessionInvalidated,
 } from '../authSlice';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { REHYDRATE } from 'redux-persist';
@@ -31,6 +35,7 @@ jest.mock('../../../services/api', () => ({
     login: jest.fn(),
     signup: jest.fn(),
     updateProfile: jest.fn(),
+    getCurrentUser: jest.fn(),
   },
 }));
 
@@ -57,6 +62,79 @@ describe('authSlice', () => {
         checkingAuth: false,
         error: null,
       });
+    });
+  });
+
+  describe('refreshCurrentProfile', () => {
+    const driver = {
+      id: '7',
+      name: 'Driver',
+      email: 'driver@example.com',
+      totalBookings: 2,
+      totalSpent: 100,
+      activeSince: '2026-01-01',
+      profileImageUrl: 'old-photo.jpg',
+    };
+
+    beforeEach(() => {
+      store.dispatch(setUser(driver));
+      store.dispatch(setToken('driver-session'));
+    });
+
+    it('merges the server profile into Redux and storage without setting the global auth spinner', async () => {
+      (authAPI.getCurrentUser as jest.Mock).mockResolvedValue({ data: { id: 7, name: 'Updated', profileImageUrl: null } });
+      (sessionStorage.updateUser as jest.Mock).mockResolvedValueOnce(true);
+      const refresh = store.dispatch(refreshCurrentProfile());
+      expect(store.getState().auth.checkingAuth).toBe(false);
+
+      await refresh.unwrap();
+      const updated = { ...driver, name: 'Updated', profileImageUrl: null };
+      expect(authAPI.getCurrentUser).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.updateUser).toHaveBeenCalledWith(updated, 'driver-session', driver);
+      expect(store.getState().auth.user).toEqual(updated);
+    });
+
+    it('discards a response that arrives after account replacement', async () => {
+      let finishRefresh!: (response: unknown) => void;
+      (authAPI.getCurrentUser as jest.Mock).mockReturnValue(new Promise((resolve) => { finishRefresh = resolve; }));
+      const refresh = store.dispatch(refreshCurrentProfile());
+      const otherDriver = { ...driver, id: '8', name: 'Other driver' };
+      store.dispatch(setUser(otherDriver));
+      store.dispatch(setToken('replacement-session'));
+      finishRefresh({ data: { id: 7, name: 'Previous driver profile' } });
+
+      await expect(refresh.unwrap()).resolves.toBeNull();
+      expect(sessionStorage.updateUser).not.toHaveBeenCalled();
+      expect(store.getState().auth.user).toEqual(otherDriver);
+    });
+
+    it('returns a recoverable error without replacing logged-in state', async () => {
+      (authAPI.getCurrentUser as jest.Mock).mockRejectedValue(new Error('Connection failed'));
+      await expect(store.dispatch(refreshCurrentProfile()).unwrap()).rejects.toMatchObject({ message: 'Connection failed' });
+      expect(store.getState().auth).toMatchObject({
+        isAuthenticated: true, user: driver, error: null, checkingAuth: false,
+      });
+    });
+
+    it('does not overwrite a newer profile photo in the same session', async () => {
+      let finishRefresh!: (response: unknown) => void;
+      (authAPI.getCurrentUser as jest.Mock).mockReturnValue(new Promise((resolve) => { finishRefresh = resolve; }));
+      const refresh = store.dispatch(refreshCurrentProfile());
+      await store.dispatch(applyUploadedProfile({ profileImageUrl: 'new-photo.jpg' })).unwrap();
+      finishRefresh({ data: { id: 7, profileImageUrl: 'old-photo.jpg' } });
+
+      await expect(refresh.unwrap()).resolves.toBeNull();
+      expect(sessionStorage.updateUser).toHaveBeenCalledTimes(1);
+      expect(store.getState().auth.user.profileImageUrl).toBe('new-photo.jpg');
+    });
+
+    it('preserves session invalidation when the request expires', async () => {
+      (authAPI.getCurrentUser as jest.Mock).mockImplementation(async () => {
+        store.dispatch(sessionInvalidated());
+        throw { response: { status: 401 } };
+      });
+      await expect(store.dispatch(refreshCurrentProfile()).unwrap()).resolves.toBeNull();
+      expect(store.getState().auth).toMatchObject({ isAuthenticated: false, user: null, token: null });
     });
   });
 
