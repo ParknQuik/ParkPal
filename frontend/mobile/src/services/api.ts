@@ -5,6 +5,8 @@ import { API_BASE_URL } from '../config/api.config';
 import type {
   BehaviorStatus,
   ParkingCandidateDiscoveryPin,
+  PlaceSearchResult,
+  PlaceSuggestion,
   PointsBalance,
   PointsHistoryResponse,
   ReferralStats,
@@ -157,6 +159,15 @@ export const marketplaceAPI = {
     status?: string;
     q?: string;
   }) => api.get('/marketplace/search', { params }),
+
+  searchPlaces: (q: string) =>
+    api.get<{ data: { places: PlaceSearchResult[] } }>('/marketplace/places/search', { params: { q } }),
+
+  autocompletePlaces: (q: string, sessionToken: string) =>
+    api.post<{ data: { suggestions: PlaceSuggestion[] } }>('/marketplace/places/autocomplete', { q, sessionToken }),
+
+  resolvePlace: (placeId: string, sessionToken: string) =>
+    api.post<{ data: { place: Omit<PlaceSearchResult, 'label'> } }>('/marketplace/places/resolve', { placeId, sessionToken }),
 
   getGoogleDiscovery: (bounds: { south: number; west: number; north: number; east: number }) =>
     api.post<{ data: ParkingCandidateDiscoveryPin[]; discovery?: { providerLimited?: boolean } }>('/marketplace/discovery/google', bounds),

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,17 +10,20 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Linking,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import { useNavigation, useRoute, RouteProp, useFocusEffect } from '@react-navigation/native';
 import { marketplaceAPI } from '../services/api';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useTheme } from '../context/ThemeContext';
 import type { RootStackParamList } from '../types';
 import { AppHeader } from '../components/AppHeader';
 import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
+import { useAppSelector } from '../store';
+import { loadSavedParking, setParkingSaved } from '../services/savedParking';
 
 const { width } = Dimensions.get('window');
 
@@ -37,6 +40,68 @@ export const ParkingDetails: React.FC = () => {
   const [spot, setSpot] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reviews, setReviews] = useState<any[]>([]);
+  const [reviewsLoading, setReviewsLoading] = useState(true);
+  const [reviewsError, setReviewsError] = useState(false);
+  const accountId = useAppSelector((state) => state.auth?.user?.id);
+  const saveKey = accountId != null && spotId != null ? `${accountId}:${spotId}` : null;
+  const [savedParking, setSavedParking] = useState<{ key: string; saved: boolean } | null>(null);
+  const saveRequest = useRef<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const currentSaveKey = useRef(saveKey);
+  currentSaveKey.current = saveKey;
+  const isSaved = savedParking?.key === saveKey && savedParking?.saved === true;
+
+  useFocusEffect(useCallback(() => {
+    if (!saveKey || accountId == null) return;
+    let active = true;
+    void loadSavedParking(String(accountId)).then((items) => {
+      if (active) setSavedParking({ key: saveKey, saved: items.some((item) => item.id === String(spotId)) });
+    }).catch(() => {
+      if (active) setSavedParking(null);
+    });
+    return () => { active = false; };
+  }, [accountId, saveKey, spotId]));
+
+  const handleToggleSaved = async () => {
+    if (!saveKey || accountId == null || !spot || savedParking?.key !== saveKey || saveRequest.current) return;
+    saveRequest.current = saveKey;
+    setSaving(true);
+    try {
+      await setParkingSaved(String(accountId), {
+        id: String(spotId),
+        title: spot.title || spot.address || 'Parking spot',
+        address: spot.address,
+      }, !isSaved);
+      if (currentSaveKey.current === saveKey) setSavedParking({ key: saveKey, saved: !isSaved });
+    } catch {
+      if (currentSaveKey.current === saveKey) Alert.alert('Could not update saved parking', 'Please try again.');
+    } finally {
+      saveRequest.current = null;
+      setSaving(false);
+    }
+  };
+
+  const fetchReviews = useCallback(async () => {
+    if (!spotId) return;
+    try {
+      setReviewsLoading(true);
+      const response = await marketplaceAPI.getListingReviews(Number(spotId));
+      const data = response.data?.data || response.data;
+      setReviews(Array.isArray(data) ? data : []);
+      setReviewsError(false);
+    } catch {
+      setReviewsError(true);
+    } finally {
+      setReviewsLoading(false);
+    }
+  }, [spotId]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void fetchReviews();
+    }, [fetchReviews]),
+  );
 
   useEffect(() => {
     const fetchSpot = async () => {
@@ -111,9 +176,9 @@ export const ParkingDetails: React.FC = () => {
       height: 280,
     },
     headerButton: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
+      width: 44,
+      height: 44,
+      borderRadius: 22,
       backgroundColor: colors.headerActionBackground,
       justifyContent: 'center',
       alignItems: 'center',
@@ -261,6 +326,45 @@ export const ParkingDetails: React.FC = () => {
     },
     reviewsPlaceholderText: {
       fontSize: 14,
+      color: colors.textSecondary,
+    },
+    reviewCard: {
+      backgroundColor: colors.surface,
+      borderRadius: 16,
+      padding: 16,
+      marginBottom: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    reviewHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      marginBottom: 8,
+    },
+    reviewName: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: colors.textPrimary,
+    },
+    reviewRating: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+    },
+    reviewRatingText: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: colors.textPrimary,
+    },
+    reviewComment: {
+      fontSize: 14,
+      lineHeight: 20,
+      color: colors.textPrimary,
+      marginBottom: 8,
+    },
+    reviewDate: {
+      fontSize: 12,
       color: colors.textSecondary,
     },
     mapSection: {
@@ -499,9 +603,23 @@ export const ParkingDetails: React.FC = () => {
           title="Parking Details"
           onBack={handleBack}
           rightAction={
-            <TouchableOpacity onPress={handleShare} style={styles.headerButton}>
-              <MaterialCommunityIcons name="share-variant" size={24} color={colors.primary} />
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {saveKey && spot.canBook !== false && (
+                <TouchableOpacity
+                  style={styles.headerButton}
+                  onPress={handleToggleSaved}
+                  accessibilityRole="button"
+                  accessibilityLabel={isSaved ? 'Unsave parking spot' : 'Save parking spot'}
+                  accessibilityState={{ selected: isSaved, disabled: saving || savedParking?.key !== saveKey, busy: saving }}
+                  disabled={saving || savedParking?.key !== saveKey}
+                >
+                  <MaterialCommunityIcons name={isSaved ? 'bookmark' : 'bookmark-outline'} size={24} color={colors.primary} />
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity onPress={handleShare} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="Share parking spot">
+                <MaterialCommunityIcons name="share-variant" size={24} color={colors.primary} />
+              </TouchableOpacity>
+            </View>
           }
         />
       </SafeAreaView>
@@ -622,9 +740,35 @@ export const ParkingDetails: React.FC = () => {
           {/* Reviews */}
           <View style={styles.reviewsSection}>
             <Text style={styles.sectionTitle}>Reviews</Text>
-            <View style={styles.reviewsPlaceholder}>
-              <Text style={styles.reviewsPlaceholderText}>No reviews yet</Text>
-            </View>
+            {reviewsError ? (
+              <View style={styles.reviewsPlaceholder}>
+                <Text style={styles.reviewsPlaceholderText}>Unable to load reviews</Text>
+              </View>
+            ) : reviewsLoading ? (
+              <View style={styles.reviewsPlaceholder}>
+                <Text style={styles.reviewsPlaceholderText}>Loading reviews...</Text>
+              </View>
+            ) : reviews.length === 0 ? (
+              <View style={styles.reviewsPlaceholder}>
+                <Text style={styles.reviewsPlaceholderText}>No reviews yet</Text>
+              </View>
+            ) : reviews.map((review) => (
+              <View key={review.id} style={styles.reviewCard}>
+                <View style={styles.reviewHeader}>
+                  <Text style={styles.reviewName}>{review.userName || 'ParkPal user'}</Text>
+                  <View style={styles.reviewRating}>
+                    <MaterialCommunityIcons name="star" size={16} color={colors.primary} />
+                    <Text style={styles.reviewRatingText}>{review.rating}</Text>
+                  </View>
+                </View>
+                {!!review.comment && <Text style={styles.reviewComment}>{review.comment}</Text>}
+                {!!review.createdAt && !Number.isNaN(new Date(review.createdAt).getTime()) && (
+                  <Text style={styles.reviewDate}>
+                    {new Date(review.createdAt).toLocaleDateString()}
+                  </Text>
+                )}
+              </View>
+            ))}
           </View>
 
           {/* Map Section - Navigate to Explore Map */}
@@ -632,11 +776,10 @@ export const ParkingDetails: React.FC = () => {
             style={styles.mapSection}
             activeOpacity={0.7}
             onPress={() => {
-              navigation.navigate('Explore' as never, {
-                latitude: spotLat,
-                longitude: spotLon,
-                focusSpotId: spotId,
-              } as never);
+              navigation.popTo('MainTabs', {
+                screen: 'Explore',
+                params: { latitude: spotLat, longitude: spotLon, focusSpotId: spotId, focusRequestId: Date.now() },
+              });
             }}
           >
             <Text style={styles.sectionTitle}>Location</Text>
