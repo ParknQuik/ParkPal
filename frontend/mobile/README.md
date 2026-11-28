@@ -24,9 +24,8 @@ hostname
 # Edit .env.local and set (without .local suffix):
 # EXPO_PUBLIC_BACKEND_HOSTNAME=Johns-MacBook-Pro
 
-# Add your Google Maps API keys
-# GOOGLE_MAPS_API_KEY_IOS=your_key_here
-# GOOGLE_MAPS_API_KEY_ANDROID=your_key_here
+# Sync the Maps keys using the repository command
+npm --prefix ../.. run maps:sync -- --target local --apply
 ```
 
 ### 3. Start Development
@@ -156,23 +155,7 @@ frontend/mobile/
    npm install
    ```
 
-3. **Configure Google Maps API**:
-   - Get a Google Maps API key from [Google Cloud Console](https://console.cloud.google.com/)
-   - Update `app.json` with your API key:
-     ```json
-     "ios": {
-       "config": {
-         "googleMapsApiKey": "YOUR_API_KEY_HERE"
-       }
-     },
-     "android": {
-       "config": {
-         "googleMaps": {
-           "apiKey": "YOUR_API_KEY_HERE"
-         }
-       }
-     }
-     ```
+3. **Configure Google Maps keys** with the repository sync command. See the [Maps setup guide](../../docs/GOOGLE_MAPS_SETUP.md).
 
 4. **Configure Backend API**:
    - Update the API base URL in `src/services/api.ts`:
@@ -328,17 +311,18 @@ eas build --platform android
 
 ## Environment Variables
 
-Create a `.env` file in the root directory:
+Set your API and OAuth values in `frontend/mobile/.env.local`:
 
 ```
-API_BASE_URL=http://localhost:3000/api
-GOOGLE_MAPS_API_KEY=your_api_key_here
+EXPO_PUBLIC_API_URL=http://localhost:3001/api/v1
 EXPO_PUBLIC_GOOGLE_CLIENT_ID=YOUR_WEB_OAUTH_CLIENT_ID.apps.googleusercontent.com
 EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=YOUR_IOS_OAUTH_CLIENT_ID.apps.googleusercontent.com
 GOOGLE_IOS_URL_SCHEME=com.googleusercontent.apps.YOUR_REVERSED_IOS_CLIENT_ID
 ```
 
 Google sign-in uses `@react-native-google-signin/google-signin` and requires an Expo development build or standalone build. Expo Go is not supported. The mobile app sends `{ "googleToken": "<Google id_token>" }` to the backend `/api/v1/auth/google` endpoint.
+
+For optional backend URL setup through Secret Manager, run `USE_SECRET_MANAGER=true GCP_PROJECT_ID=parkpal-474417 npm run fetch:secrets` from `frontend/mobile`. Use authenticated `gcloud` or set `GOOGLE_APPLICATION_CREDENTIALS` to your credentials file. For Maps keys, follow the [Maps setup guide](../../docs/GOOGLE_MAPS_SETUP.md).
 
 ## Testing Credentials
 

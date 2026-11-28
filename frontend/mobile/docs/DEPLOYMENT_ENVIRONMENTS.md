@@ -67,8 +67,7 @@ EXPO_PUBLIC_ENV=development
 # Or uncomment to override:
 # EXPO_PUBLIC_API_URL=http://192.168.100.221:3001/api/v1
 
-GOOGLE_MAPS_API_KEY_IOS=AIzaSy...
-GOOGLE_MAPS_API_KEY_ANDROID=AIzaSy...
+# Maps key assignments are managed by maps:sync.
 ```
 
 **Priority:** Highest (overrides everything in local development)
@@ -362,11 +361,8 @@ gcloud run services logs read parkpal-backend-dev --project parkpal-474417
    - Provides team consistency
    - Documents expected configuration
 
-3. ✅ **Use EAS Secrets for sensitive data**
-   ```bash
-   # Store API keys in EAS
-   eas secret:create --scope project --name GOOGLE_MAPS_API_KEY_IOS --value "AIzaSy..."
-   ```
+3. ✅ **Sync the Maps keys to the EAS environment selected by the build profile**
+   - See the [Maps setup guide](../../../docs/GOOGLE_MAPS_SETUP.md) for the sync command and rollout checks.
 
 4. ✅ **Test each profile before release**
    - Development build → Internal testers

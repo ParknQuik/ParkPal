@@ -5,6 +5,21 @@ const TOKEN_KEY = 'parkpal.auth.token';
 const USER_KEY = 'parkpal.auth.user';
 const MIGRATED_KEY = 'parkpal.auth.migrated.v1';
 let memorySession: { token: string; user: string } | null = null;
+let sessionWrite = Promise.resolve();
+
+function writeSession<T>(write: () => Promise<T>): Promise<T> {
+  const pending = sessionWrite.then(write);
+  sessionWrite = pending.then(() => {}, () => {});
+  return pending;
+}
+
+async function clearSession(): Promise<void> {
+  memorySession = null;
+  await Promise.all([
+    SecureStore.deleteItemAsync(TOKEN_KEY), SecureStore.deleteItemAsync(USER_KEY),
+    AsyncStorage.removeItem('token'), AsyncStorage.removeItem('user'),
+  ]);
+}
 
 export const sessionStorage = {
   async migrateLegacySession(): Promise<void> {
@@ -31,33 +46,47 @@ export const sessionStorage = {
     await this.migrateLegacySession();
     return memorySession?.user ?? SecureStore.getItemAsync(USER_KEY);
   },
-  async updateUser(user: unknown): Promise<void> {
-    const serializedUser = JSON.stringify(user);
-    if (memorySession) {
-      memorySession.user = serializedUser;
-    } else if (await SecureStore.getItemAsync(TOKEN_KEY)) {
-      await SecureStore.setItemAsync(USER_KEY, serializedUser);
-    } else {
-      throw new Error('No active session');
-    }
+  updateUser(user: unknown, expectedToken?: string, expectedUser?: unknown): Promise<boolean> {
+    return writeSession(async () => {
+      const token = memorySession?.token ?? await SecureStore.getItemAsync(TOKEN_KEY);
+      if (expectedToken !== undefined && token !== expectedToken) return false;
+      if (!token) throw new Error('No active session');
+      if (expectedUser !== undefined) {
+        const storedUser = memorySession?.user ?? await SecureStore.getItemAsync(USER_KEY);
+        if (!storedUser || JSON.stringify(JSON.parse(storedUser)) !== JSON.stringify(expectedUser)) return false;
+      }
+
+      const serializedUser = JSON.stringify(user);
+      if (memorySession) {
+        memorySession.user = serializedUser;
+      } else {
+        await SecureStore.setItemAsync(USER_KEY, serializedUser);
+      }
+      return true;
+    });
   },
-  async save(token: string, user: unknown, remember = true): Promise<void> {
-    await this.clear();
-    const serializedUser = JSON.stringify(user);
-    if (remember) {
-      await Promise.all([
-        SecureStore.setItemAsync(TOKEN_KEY, token),
-        SecureStore.setItemAsync(USER_KEY, serializedUser),
-      ]);
-    } else {
-      memorySession = { token, user: serializedUser };
-    }
+  save(token: string, user: unknown, remember = true): Promise<void> {
+    return writeSession(async () => {
+      await clearSession();
+      const serializedUser = JSON.stringify(user);
+      if (remember) {
+        await Promise.all([
+          SecureStore.setItemAsync(TOKEN_KEY, token),
+          SecureStore.setItemAsync(USER_KEY, serializedUser),
+        ]);
+      } else {
+        memorySession = { token, user: serializedUser };
+      }
+    });
   },
-  async clear(): Promise<void> {
-    memorySession = null;
-    await Promise.all([
-      SecureStore.deleteItemAsync(TOKEN_KEY), SecureStore.deleteItemAsync(USER_KEY),
-      AsyncStorage.removeItem('token'), AsyncStorage.removeItem('user'),
-    ]);
+  clear(expectedToken?: string): Promise<boolean> {
+    return writeSession(async () => {
+      if (expectedToken !== undefined) {
+        const token = memorySession?.token ?? await SecureStore.getItemAsync(TOKEN_KEY);
+        if (token !== expectedToken) return false;
+      }
+      await clearSession();
+      return true;
+    });
   },
 };

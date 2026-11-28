@@ -17,7 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAppSelector, useAppDispatch } from '../store';
-import { logout, checkAuth, applyUploadedProfile } from '../store/slices/authSlice';
+import { logout, refreshCurrentProfile, applyUploadedProfile } from '../store/slices/authSlice';
 import { setThemeMode } from '../store/slices/settingsSlice';
 import { uploadProfilePhoto } from '../services/profilePhotoUpload';
 import { typography, spacing, borderRadius } from '../theme';
@@ -26,10 +26,13 @@ import { useTheme } from '../context/ThemeContext';
 export const ProfileScreen: React.FC = () => {
     const navigation = useNavigation() as any;
   const dispatch = useAppDispatch();
-  const { user } = useAppSelector((state) => state.auth);
+  const { user, token } = useAppSelector((state) => state.auth);
   const themeMode = useAppSelector((state) => state.settings.themeMode);
   const { colors } = useTheme();
-  const [refreshing, setRefreshing] = React.useState(false);
+  const refreshRequest = React.useRef<string | null>(null);
+  const [refreshingToken, setRefreshingToken] = React.useState<string | null>(null);
+  const [refreshErrorToken, setRefreshErrorToken] = React.useState<string | null>(null);
+  const refreshing = Boolean(token && refreshingToken === token);
   const [uploading, setUploading] = React.useState(false);
 
   const handleLogout = useCallback(() => {
@@ -54,15 +57,21 @@ export const ProfileScreen: React.FC = () => {
   }, [dispatch]);
 
   const handleRefresh = useCallback(async () => {
-    setRefreshing(true);
+    if (!token || refreshRequest.current === token) return;
+    refreshRequest.current = token;
+    setRefreshingToken(token);
+    setRefreshErrorToken(null);
     try {
-      await dispatch(checkAuth()).unwrap();
-    } catch (err) {
-      ;
+      await dispatch(refreshCurrentProfile()).unwrap();
+    } catch {
+      if (refreshRequest.current === token) setRefreshErrorToken(token);
     } finally {
-      setRefreshing(false);
+      if (refreshRequest.current === token) {
+        refreshRequest.current = null;
+        setRefreshingToken(null);
+      }
     }
-  }, [dispatch]);
+  }, [dispatch, token]);
 
   const handleChangePhoto = useCallback(() => {
     if (Platform.OS === 'ios') {
@@ -211,6 +220,21 @@ export const ProfileScreen: React.FC = () => {
     },
     scrollView: {
       flex: 1,
+    },
+    refreshError: {
+      ...typography.bodySmall,
+      color: colors.error,
+      textAlign: 'center',
+    },
+    retryRefresh: {
+      minHeight: 48,
+      justifyContent: 'center',
+      alignSelf: 'center',
+      paddingHorizontal: spacing.lg,
+    },
+    retryRefreshLabel: {
+      ...typography.button,
+      color: colors.primary,
     },
     profileInfo: {
       paddingHorizontal: spacing.lg,
@@ -415,6 +439,14 @@ export const ProfileScreen: React.FC = () => {
           <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} tintColor={colors.primary} />
         }
       >
+        {token && refreshErrorToken === token && (
+          <View>
+            <Text accessibilityRole="alert" style={styles.refreshError}>Unable to refresh your profile.</Text>
+            <TouchableOpacity style={styles.retryRefresh} accessibilityRole="button" onPress={handleRefresh}>
+              <Text style={styles.retryRefreshLabel}>Retry profile refresh</Text>
+            </TouchableOpacity>
+          </View>
+        )}
         <View style={styles.profileInfo}>
           <View style={styles.avatarContainer}>
             {uploading && (

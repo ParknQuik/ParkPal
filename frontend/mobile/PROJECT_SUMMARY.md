@@ -131,10 +131,7 @@ npm install
 
 ### 2. Configure Google Maps API
 
-1. Get API key from [Google Cloud Console](https://console.cloud.google.com/)
-2. Enable Maps SDK for Android and iOS
-3. Update `app.json`:
-   - Replace `YOUR_GOOGLE_MAPS_API_KEY_HERE` with your actual key (appears in 2 places)
+Sync the platform keys using the [Maps setup guide](../../docs/GOOGLE_MAPS_SETUP.md).
 
 ### 3. Configure Backend API
 
@@ -384,7 +381,7 @@ npm start
 
 1. **Install Dependencies**: Run `npm install` in the mobile directory
 2. **Run Tests**: Execute `npm test` to verify 41 tests pass
-3. **Add Google Maps Key**: Update `app.json` with your API key
+3. **Sync Google Maps keys** using the [Maps setup guide](../../docs/GOOGLE_MAPS_SETUP.md).
 4. **Configure Backend**: Update API base URL in `src/services/api.ts`
 5. **Run Development Server**: Execute `npm start`
 6. **Test on Device/Emulator**: Use `npm run ios` or `npm run android`

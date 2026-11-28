@@ -212,7 +212,6 @@ function checkEnvVariables() {
       print.warning(`${varConfig.name} - ${validationResult}`);
     } else {
       print.error(`${varConfig.name} - ${validationResult}`);
-      print.info(`   Current value: ${value.substring(0, 20)}...`);
       allValid = false;
       issues.push(varConfig.name);
     }
@@ -302,7 +301,8 @@ function main() {
     if (issues.length > 0) {
       console.log('\n📝 To fix missing environment variables:');
       console.log('   1. Copy .env.example to .env.local');
-      console.log('   2. Fill in your actual values');
+      console.log('   2. Set your non-Maps values and sync the Maps keys from the repository root');
+      console.log('      npm run maps:sync -- --target local --apply');
       console.log('   3. Run this check again: npm run env:check');
     }
 
@@ -312,7 +312,7 @@ function main() {
       console.log('   Ensure .env and .env.local are added to .gitignore');
     }
 
-    console.log('\n📖 For detailed setup instructions, see: GOOGLE_MAPS_SETUP.md\n');
+    console.log('\n📖 For detailed setup instructions, see ../../docs/GOOGLE_MAPS_SETUP.md.\n');
     process.exit(1);
   }
 }
