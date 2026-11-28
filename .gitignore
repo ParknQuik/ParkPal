@@ -45,3 +45,15 @@ node_modules
 # Local Codex/Claude hooks can auto-stage or auto-commit; keep them local-only.
 .codex/hooks.json
 .Codex/hooks.json
+
+# OpenTofu: keep credentials, local inputs, state and saved plans out of Git
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+*.tfbackend
+crash.log
+!*.tfvars.example
+!*.tfbackend.example

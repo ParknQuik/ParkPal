@@ -3,12 +3,12 @@ name: Deploy Backend to Cloud Run
 on:
   push:
     branches:
-      - dev        # Auto-deploy dev environment
       - qa         # Auto-deploy QA environment
       - main       # Auto-deploy production
     paths:
       - 'backend/**'
       - '.github/workflows/deploy-backend.yml'
+      - '.github/scripts/deploy-seed-backend.sh'
   workflow_dispatch:  # Allow manual triggers
     inputs:
       environment:
@@ -26,8 +26,40 @@ env:
   SERVICE_NAME: parkpal-backend
 
 jobs:
+  stage-seed:
+    name: Build development seed image
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'development' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: development
+    concurrency:
+      group: parkpal-seed-backend
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate the seed deployer
+        id: seed-auth
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.SEED_DEPLOYER_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 3300s
+          create_credentials_file: false
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Publish immutable seed image
+        id: image
+        env:
+          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.seed-auth.outputs.access_token }}
+        run: bash .github/scripts/deploy-seed-backend.sh
+
   deploy:
     name: Deploy to Cloud Run
+    if: github.event_name != 'workflow_dispatch' || inputs.environment != 'development'
     runs-on: ubuntu-latest
 
     # Set environment based on branch or manual input

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const { generateToken, hashPassword } = require('./auth');
 const { localMfaBypass } = require('./adminMfa');
+const { isSeedInviteOnly, assertSeedAccess } = require('./seedAccess');
 
 const buildUserResponse = (user) => ({
   id: user.id,
@@ -37,6 +38,9 @@ const signInWithSocialProfile = async ({
   });
 
   if (!user) {
+    if (isSeedInviteOnly()) {
+      throw Object.assign(new Error('Use your ParknQuik seed invitation to access an existing account'), { statusCode: 403 });
+    }
     if (!email) {
       throw Object.assign(new Error('Email is required from social provider'), { statusCode: 401 });
     }
@@ -62,6 +66,7 @@ const signInWithSocialProfile = async ({
   if (!user.isActive) {
     throw Object.assign(new Error('Account is deactivated'), { statusCode: 403 });
   }
+  assertSeedAccess(user.email);
 
   const mfaRequired = user.role === 'admin' && !localMfaBypass();
 
