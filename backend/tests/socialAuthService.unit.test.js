@@ -11,12 +11,23 @@ const prisma = require('../config/prisma');
 const { generateToken } = require('../services/auth');
 const { localMfaBypass } = require('../services/adminMfa');
 const { signInWithSocialProfile } = require('../services/socialAuthService');
+const originalInviteOnly = process.env.SEED_INVITE_ONLY;
+const originalInvitedEmails = process.env.SEED_INVITED_EMAILS;
 
 beforeEach(() => {
+  delete process.env.SEED_INVITE_ONLY;
+  delete process.env.SEED_INVITED_EMAILS;
   prisma.user.findUnique.mockReset();
   prisma.user.create.mockReset();
   generateToken.mockReset().mockResolvedValue('parkpal-session');
   localMfaBypass.mockReset().mockReturnValue(false);
+});
+
+afterAll(() => {
+  if (originalInviteOnly === undefined) delete process.env.SEED_INVITE_ONLY;
+  else process.env.SEED_INVITE_ONLY = originalInviteOnly;
+  if (originalInvitedEmails === undefined) delete process.env.SEED_INVITED_EMAILS;
+  else process.env.SEED_INVITED_EMAILS = originalInvitedEmails;
 });
 
 test('refuses to link a provider to an existing email account', async () => {
@@ -86,4 +97,28 @@ test('marks a driver social session as MFA verified', async () => {
     mfaEnrollmentRequired: false,
     mustChangePassword: false,
   });
+});
+
+test('blocks social account creation in invite-only mode', async () => {
+  process.env.SEED_INVITE_ONLY = 'true';
+  process.env.SEED_INVITED_EMAILS = 'driver@example.com';
+  prisma.user.findUnique.mockResolvedValueOnce(null);
+
+  await expect(signInWithSocialProfile({
+    providerIdField: 'googleId', providerId: 'new-google-user', email: 'new@example.com',
+  })).rejects.toMatchObject({ statusCode: 403 });
+  expect(prisma.user.create).not.toHaveBeenCalled();
+});
+
+test('blocks social sign-in for accounts outside the invited cohort', async () => {
+  process.env.SEED_INVITE_ONLY = 'true';
+  process.env.SEED_INVITED_EMAILS = 'invited@example.com';
+  prisma.user.findUnique.mockResolvedValueOnce({
+    id: 21, email: 'other@example.com', role: 'driver', isActive: true, googleId: 'existing-google-user',
+  });
+
+  await expect(signInWithSocialProfile({
+    providerIdField: 'googleId', providerId: 'existing-google-user',
+  })).rejects.toMatchObject({ statusCode: 403 });
+  expect(generateToken).not.toHaveBeenCalled();
 });

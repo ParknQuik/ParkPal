@@ -5,9 +5,11 @@ const { generateToken, hashPassword, comparePassword, validatePassword } = requi
 const { sendPasswordResetEmail } = require('../services/email');
 const { generateSecret, matchedTotpCounter, generateRecoveryCodes, encryptTotpSecret, decryptTotpSecret, hashRecoveryCode, localMfaBypass } = require('../services/adminMfa');
 const QRCode = require('qrcode');
+const { isSeedInviteOnly, assertSeedAccess } = require('../services/seedAccess');
 
 exports.register = async (req, res, next) => {
   try {
+    if (isSeedInviteOnly()) return res.status(403).json({ error: 'Use your ParknQuik seed invitation to access an existing account' });
     const { name, email, password } = req.validatedData;
 
     // Async password validation (for breached password check)
@@ -135,6 +137,8 @@ exports.login = async (req, res, next) => {
     if (!isValidPassword) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
+
+    assertSeedAccess(user.email);
 
     const isAdmin = user.role === 'admin';
     const mfaRequired = isAdmin && !localMfaBypass();
@@ -288,6 +292,12 @@ exports.forgotPassword = async (req, res, next) => {
     const successMessage = 'If an account exists with that email, a password reset link has been sent.';
 
     if (!user) {
+      return res.json({ message: successMessage });
+    }
+
+    try {
+      assertSeedAccess(user.email);
+    } catch {
       return res.json({ message: successMessage });
     }
 

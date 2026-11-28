@@ -3,6 +3,7 @@ const bcrypt = require('bcrypt');
 const secretManager = require('../config/secretManager');
 const prisma = require('../config/prisma');
 const { localMfaBypass } = require('./adminMfa');
+const { assertSeedAccess } = require('./seedAccess');
 
 // Optional: Load hibp package for breached password checking
 let pwnedPassword;
@@ -64,6 +65,7 @@ exports.authenticate = async (req, res, next) => {
           error.statusCode = 401;
           return next(error);
         }
+        assertSeedAccess(current.email);
         req.user = {
           ...current,
           mfaVerified: decoded.mfaVerified === true || localMfaBypass(),
@@ -94,7 +96,14 @@ exports.optionalAuthenticate = async (req, res, next) => {
   try {
     const jwtSecret = await getJwtSecret();
     jwt.verify(token, jwtSecret, (err, decoded) => {
-      if (!err) req.user = decoded;
+      if (!err) {
+        try {
+          assertSeedAccess(decoded.email);
+          req.user = decoded;
+        } catch {
+          // Public reads continue without account personalization.
+        }
+      }
       next();
     });
   } catch {

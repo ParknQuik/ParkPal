@@ -1,0 +1,28 @@
+# Copy to ignored seed.auto.tfvars; use real metadata, never secret values.
+image = "gcr.io/parkpal-474417/parkpal-backend@sha256:REPLACE_WITH_64_HEX_DIGEST"
+sql_instance = "REPLACE_WITH_SEED_INSTANCE"
+photo_bucket = "REPLACE_WITH_PROJECT_PHOTO_BUCKET"
+extract_bucket = "REPLACE_WITH_PROJECT_EXTRACT_BUCKET"
+frontend_url = "https://REPLACE_WITH_FRONTEND_HOST"
+cors_allowed_origins = "https://REPLACE_WITH_FRONTEND_HOST"
+api_traffic = [{ revision = "parkpal-backend-dev-REPLACE_WITH_CURRENT_REVISION", percent = 100 }]
+worker_traffic = [] # First creation only; pin the current revision on later plans.
+scheduler_paused = true
+release_checks_approved = false
+places_secret_version = ""
+verified_egress_ipv4 = ""
+secret_versions = {
+  parkpal-seed-api-database-url = "1"
+  parkpal-seed-worker-database-url = "1"
+  parkpal-seed-migration-database-url = "1"
+  parkpal-seed-jwt-secret = "1"
+  parkpal-seed-admin-mfa-encryption-key = "1"
+  parkpal-seed-qr-secret = "1"
+  parkpal-seed-redis-url = "1"
+  parkpal-seed-paymongo-secret-key = "1"
+  parkpal-seed-paymongo-public-key = "1"
+  parkpal-seed-paymongo-webhook-secret = "1"
+  parkpal-seed-resend-api-key = "1"
+  parkpal-seed-google-maps-api-key = "1"
+  parkpal-seed-invited-emails = "1"
+}
