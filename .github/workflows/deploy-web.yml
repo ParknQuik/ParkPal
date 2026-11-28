@@ -31,9 +31,14 @@ jobs:
     outputs:
       environment: ${{ steps.determine-env.outputs.environment }}
       service-name: ${{ steps.determine-env.outputs.service-name }}
+      maps-web-secret-version: ${{ steps.determine-env.outputs.maps-web-secret-version }}
     steps:
       - name: Determine environment
         id: determine-env
+        env:
+          MAPS_WEB_SECRET_VERSION_DEVELOPMENT: ${{ vars.MAPS_WEB_SECRET_VERSION_DEVELOPMENT }}
+          MAPS_WEB_SECRET_VERSION_STAGING: ${{ vars.MAPS_WEB_SECRET_VERSION_STAGING }}
+          MAPS_WEB_SECRET_VERSION_PRODUCTION: ${{ vars.MAPS_WEB_SECRET_VERSION_PRODUCTION }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "environment=${{ github.event.inputs.environment }}" >> $GITHUB_OUTPUT
@@ -58,11 +63,21 @@ jobs:
 
           if [ "$ENV" = "production" ]; then
             echo "service-name=parkpal-web-prod" >> $GITHUB_OUTPUT
+            version="$MAPS_WEB_SECRET_VERSION_PRODUCTION"
           elif [ "$ENV" = "staging" ]; then
             echo "service-name=parkpal-web-staging" >> $GITHUB_OUTPUT
+            version="$MAPS_WEB_SECRET_VERSION_STAGING"
           else
             echo "service-name=parkpal-web-dev" >> $GITHUB_OUTPUT
+            version="$MAPS_WEB_SECRET_VERSION_DEVELOPMENT"
           fi
+
+          if [[ ! "$version" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Configure a numeric maps-web-api-key version for $ENV."
+            exit 1
+          fi
+          echo "maps-web-secret-version=$version" >> $GITHUB_OUTPUT
+          echo "Web Maps secret version for $ENV: $version" >> $GITHUB_STEP_SUMMARY
 
   build-and-test:
     runs-on: ubuntu-latest
@@ -90,18 +105,37 @@ jobs:
       #   working-directory: frontend/web
       #   run: npm test
 
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
       - name: Build application
         working-directory: frontend/web
-        run: npm run build
         env:
+          MAPS_WEB_SECRET_VERSION: ${{ needs.setup.outputs.maps-web-secret-version }}
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
-          VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
           VITE_GOOGLE_MAP_ID: ${{ vars.VITE_GOOGLE_MAP_ID }}
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
           VITE_APPLE_SERVICES_ID: ${{ secrets.VITE_APPLE_SERVICES_ID }}
           VITE_APPLE_REDIRECT_URI: ${{ secrets.VITE_APPLE_REDIRECT_URI }}
           VITE_FACEBOOK_APP_ID: ${{ secrets.VITE_FACEBOOK_APP_ID }}
           VITE_APP_ENV: ${{ needs.setup.outputs.environment }}
+        run: |
+          if ! maps_key=$(gcloud secrets versions access "$MAPS_WEB_SECRET_VERSION" \
+            --secret=maps-web-api-key --project="$GCP_PROJECT_ID" 2>/dev/null); then
+            echo "::error::Could not read maps-web-api-key version $MAPS_WEB_SECRET_VERSION. Check Secret Manager access."
+            exit 1
+          fi
+          if [[ ! "$maps_key" =~ ^AIza[A-Za-z0-9_-]{35}$ ]]; then
+            echo "::error::maps-web-api-key is empty or malformed."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$maps_key"
+          VITE_GOOGLE_MAPS_API_KEY="$maps_key" npm run build
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -134,14 +168,27 @@ jobs:
       - name: Build and push Docker image
         working-directory: frontend/web
         env:
+          MAPS_WEB_SECRET_VERSION: ${{ needs.setup.outputs.maps-web-secret-version }}
           VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
           VITE_APPLE_SERVICES_ID: ${{ secrets.VITE_APPLE_SERVICES_ID }}
           VITE_APPLE_REDIRECT_URI: ${{ secrets.VITE_APPLE_REDIRECT_URI }}
           VITE_FACEBOOK_APP_ID: ${{ secrets.VITE_FACEBOOK_APP_ID }}
         run: |
+          if ! maps_key=$(gcloud secrets versions access "$MAPS_WEB_SECRET_VERSION" \
+            --secret=maps-web-api-key --project="$GCP_PROJECT_ID" 2>/dev/null); then
+            echo "::error::Could not read maps-web-api-key version $MAPS_WEB_SECRET_VERSION. Check Secret Manager access."
+            exit 1
+          fi
+          if [[ ! "$maps_key" =~ ^AIza[A-Za-z0-9_-]{35}$ ]]; then
+            echo "::error::maps-web-api-key is empty or malformed."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$maps_key"
+
+          VITE_GOOGLE_MAPS_API_KEY="$maps_key" \
           docker build \
             --build-arg VITE_API_BASE_URL=${{ secrets.VITE_API_BASE_URL }} \
-            --build-arg VITE_GOOGLE_MAPS_API_KEY=${{ secrets.VITE_GOOGLE_MAPS_API_KEY }} \
+            --build-arg VITE_GOOGLE_MAPS_API_KEY \
             --build-arg VITE_GOOGLE_MAP_ID=${{ vars.VITE_GOOGLE_MAP_ID }} \
             --build-arg "VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID" \
             --build-arg "VITE_APPLE_SERVICES_ID=$VITE_APPLE_SERVICES_ID" \

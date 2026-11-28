@@ -5,8 +5,7 @@
  * Part of the Smart Parking Analytics platform.
  */
 
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../config/prisma');
 
 const GeofencingService = require('../services/geofencing');
 const ParkingSessionTracking = require('../services/parkingSessionTracking');

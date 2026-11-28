@@ -1,10 +1,27 @@
 # Beta Readiness Checklist
 
 **Checklist Updated:** May 25, 2026 (historical evidence snapshot; refresh each gate before approval)
-**Status:** Future beta/deployment gate, not the active local development plan
+**Status:** Development seed admission and later beta distribution are gated on fresh evidence.
 **Historical Baseline:** `dev` at `600a7b5` after PR #161; no open PRs against `dev` as of May 25, 2026. Current branch, PR, and validation state must be checked afresh.
 
-This checklist tracks the minimum evidence needed before ParknQuik moves from local-first active development into GCP-backed beta distribution. The existing local development setup remains the proof-of-concept baseline. GCP/Cloud Run validation and app-store submission stay deferred until every required item below is either complete or explicitly waived.
+Use the dev seed gate for the invite-only cohort. Use the broader beta gate before public or app-store distribution.
+
+## Required Before the Dev Seed Cohort
+
+Record date, operator, commit and image digest, API and worker revisions, database target, and sanitized logs for each check. No check below is complete until fresh evidence is attached. See the [development seed runbook](DEPLOYMENT.md#development-seed-runbook).
+
+- [ ] Inventory the existing dev database and bindings, web and mobile API URLs, enabled secret version metadata and PayMongo webhook destinations and mode. Record prior traffic and revisions. Verify active booking and payment state before switching databases.
+- [ ] Rehearse clean and existing app migrations on an isolated database with `KNOWLEDGE_DATABASE_URL` absent. Demonstrate that the migration guard stops for knowledge tables or an unresolved migration. Verify separate local knowledge migration and startup.
+- [ ] Verify a single pinned digest passed migration and staged both revisions. Check production runtime mode, explicit HTTPS CORS allowlist, app-only settings, one instance each, restricted worker ingress and IAM, and numbered Secret Manager bindings.
+- [ ] Exercise booking expiry, missed open-time bookings, auto-checkout, reminders and refund retries. Re-deliver an identical Scheduler window and run concurrent deliveries. Verify one effect and durable per-task completion. Check each hourly, daily and Monday UTC slot.
+- [ ] Verify cold-start latency and response, PostgreSQL and TLS Redis health, concurrent bookings, bounded DB pools and connection/memory headroom. Verify internal worker OIDC invocation and denied unauthenticated access.
+- [ ] Record the API's measured NAT IPv4 and Places key restrictions. Verify approved signed-in autocomplete and resolve, denied unauthenticated search, and restrictions from an unapproved source. Verify client keys in their respective runtimes.
+- [ ] In PayMongo sandbox, run booking payment, cancellation, and refund flows. Simulate provider capture followed by a failed database commit. Reconcile and replay the checkout without creating a second payment. Replay a valid webhook and confirm identical final state and no duplicate side effects. Reject malformed or wrong-mode signatures. Verify the live callback and credential version metadata separately before cutover.
+- [ ] Confirm PayMongo has activated Hold Then Capture for the eligible live merchant. Demonstrate open-time hold, capture and reconciliation with an approved operator's valid Visa or Mastercard, and exercise the cash option. [PayMongo Hold Then Capture](https://docs.paymongo.com/do/docs/payment-acceptance-hold-then-capture)
+- [ ] Confirm uninvited identities cannot register or use booking APIs, and approved identities can set credentials and use the proper client build. Verify email sender and password-reset delivery. Keep the preflight set limited to operators.
+- [ ] Restore a backup/PITR point to an isolated instance. Record the restore duration and recovery point, app data validation, and reconciliation of payments/refunds after that point. Rehearse code rollback and drain or disable Scheduler and tagged writer routes before a restore.
+- [ ] Demonstrate delivery of alerts for missing or failed scheduled tasks, API errors, database pressure and spend. Verify account scope and notifications for the Upstash spend limit. Name the incident owner.
+- [ ] Record a monthly infrastructure projection of $20 or less, excluding Maps and payment-provider usage fees. Review weekly. Keep access invite-only and hold expansion if a check fails or the projection exceeds $20.
 
 ## Historical Validation Evidence (May 2026 snapshot; none of these rows establishes current readiness)
 
@@ -34,7 +51,7 @@ For every required gate below, attach fresh evidence tied to a date and commit/b
 
 ### Payments
 
-- [ ] Verify PayMongo sandbox keys are configured in Secret Manager for the beta environment.
+- [ ] Verify the rehearsal target uses sandbox keys and the live cohort uses separate numbered live credentials.
 - [ ] Run successful payment flows for GCash, card, GrabPay, Maya, and cash-at-location where supported.
 - [ ] Run failed, cancelled, expired, and duplicate payment scenarios.
 - [ ] Confirm webhook signature verification and booking/payment state reconciliation.
@@ -63,11 +80,11 @@ For every required gate below, attach fresh evidence tied to a date and commit/b
 - [ ] Define beta incident owner, triage channel, and rollback procedure.
 - [ ] Record a health-check run where backend, web, API docs, database, Secret Manager, and email are all healthy.
 
-### Redis Deferral
+### Redis
 
 - [x] Redis remains deferred during current local-first stabilization.
-- [ ] Revisit Redis only when scale or a concrete feature requirement makes it necessary.
-- [ ] Before beta, document which features run without Redis and which performance risks are accepted.
+- [ ] Verify the development seed uses TLS Redis and observe the configured spend limit and notifications.
+- [ ] For environments using Redis fallback, document affected features and accepted performance risks.
 
 ### App Store Submission Prerequisites
 
