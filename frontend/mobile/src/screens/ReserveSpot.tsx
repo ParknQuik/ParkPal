@@ -9,18 +9,20 @@ import {
   Alert,
   ActivityIndicator,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
 import DateTimePicker, {
-  DateTimePickerEvent,
+  DateTimePickerAndroid,
 } from '@react-native-community/datetimepicker';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { behaviorAPI, marketplaceAPI } from '../services/api';
 import { useAppDispatch, useAppSelector } from '../store';
 import { getVehicles } from '../store/slices/vehiclesSlice';
 import { useTheme } from '../context/ThemeContext';
+import { borderRadius, spacing, typography } from '../theme';
 import { AppHeader } from '../components/AppHeader';
 import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
 import { AccountStanding } from '../components/AccountStanding';
@@ -45,12 +47,36 @@ const formatTime = (date: Date): string => {
 
 type PickerMode = 'date' | 'time';
 type PickerTarget = 'startDate' | 'endDate';
+type InlinePicker = { target: PickerTarget; mode: PickerMode; value: Date; minimumDate: Date };
+
+const durationPresets = [
+  { minutes: 30, label: '30 mins' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 120, label: '2 hours' },
+  { minutes: 180, label: '3 hours' },
+  { minutes: 240, label: '4 hours' },
+] as const;
+type DurationMinutes = (typeof durationPresets)[number]['minutes'];
+const defaultDuration = 60;
+
+const addMinutes = (date: Date, minutes: DurationMinutes) =>
+  new Date(date.getTime() + minutes * 60_000);
+
+const mergePickerValue = (current: Date, selected: Date, mode: PickerMode) => {
+  const merged = new Date(mode === 'date' ? selected : current);
+  const time = mode === 'date' ? current : selected;
+  merged.setHours(time.getHours(), time.getMinutes(), current.getSeconds(), current.getMilliseconds());
+  return merged;
+};
 
 export const ReserveSpot: React.FC = () => {
   const navigation = useNavigation();
   const route = useRoute();
   const { spotId } = (route.params || {}) as { spotId?: string };
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  const { width, fontScale } = useWindowDimensions();
+  const stackScheduleFields = width < 320 || fontScale >= 1.5;
+  const stackDurationPresets = width < 320 || fontScale >= 1.3;
   const statusBarStyle = useStatusBarStyle();
   const dispatch = useAppDispatch();
   const { vehicles, loading: vehiclesLoading, error: vehiclesError } = useAppSelector((state) => state.vehicles);
@@ -59,14 +85,10 @@ export const ReserveSpot: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [selectedVehicle, setSelectedVehicle] = useState<string | null>(null);
 
-  const now = new Date();
-  const oneHourLater = new Date(now.getTime() + 60 * 60 * 1000);
-
-  const [startDate, setStartDate] = useState(now);
-  const [endDate, setEndDate] = useState(oneHourLater);
-  const [showPicker, setShowPicker] = useState(false);
-  const [pickerMode, setPickerMode] = useState<PickerMode>('date');
-  const [pickerTarget, setPickerTarget] = useState<PickerTarget>('startDate');
+  const [startDate, setStartDate] = useState(() => new Date());
+  const [endDate, setEndDate] = useState(() => addMinutes(startDate, defaultDuration));
+  const [duration, setDuration] = useState<DurationMinutes | null>(defaultDuration);
+  const [inlinePicker, setInlinePicker] = useState<InlinePicker | null>(null);
   const [isBooking, setIsBooking] = useState(false);
   const [rentalMode, setRentalMode] = useState<'fixed' | 'open'>('fixed');
   const [behaviorStatus, setBehaviorStatus] = useState<BehaviorStatus | null>(null);
@@ -101,57 +123,63 @@ export const ReserveSpot: React.FC = () => {
     );
   }, [vehicles]);
 
-  const openPicker = (target: PickerTarget) => {
-    setPickerTarget(target);
-    setPickerMode('date');
-    setShowPicker(true);
-  };
-
-  const onPickerChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
-    if (Platform.OS === 'android') {
-      setShowPicker(false);
-    }
-
-    if (event.type === 'dismissed' || !selectedDate) {
-      setShowPicker(false);
+  const applyPickerValue = (target: PickerTarget, value: Date) => {
+    if (target === 'startDate') {
+      setStartDate(value);
+      if (rentalMode === 'fixed' && duration !== null) {
+        setEndDate(addMinutes(value, duration));
+      }
       return;
     }
 
-    const currentValue =
-      pickerTarget === 'startDate' ? startDate : endDate;
-
-    if (pickerMode === 'date') {
-      const merged = new Date(selectedDate);
-      merged.setHours(currentValue.getHours());
-      merged.setMinutes(currentValue.getMinutes());
-
-      if (Platform.OS === 'ios') {
-        if (pickerTarget === 'startDate') {
-          setStartDate(merged);
-        } else {
-          setEndDate(merged);
-        }
-      } else {
-        if (pickerTarget === 'startDate') {
-          setStartDate(merged);
-        } else {
-          setEndDate(merged);
-        }
-        setPickerMode('time');
-        setShowPicker(true);
-      }
-    } else {
-      const merged = new Date(currentValue);
-      merged.setHours(selectedDate.getHours());
-      merged.setMinutes(selectedDate.getMinutes());
-
-      if (pickerTarget === 'startDate') {
-        setStartDate(merged);
-      } else {
-        setEndDate(merged);
-      }
-      setShowPicker(false);
+    if (value.getTime() !== endDate.getTime()) {
+      setEndDate(value);
+      setDuration(null);
     }
+  };
+
+  const openPicker = (target: PickerTarget, mode: PickerMode) => {
+    const value = target === 'startDate' ? startDate : endDate;
+    const minimumDate = target === 'startDate' ? new Date() : startDate;
+
+    if (Platform.OS === 'android') {
+      const openTime = (current: Date) => DateTimePickerAndroid.open({
+        mode: 'time',
+        value: current,
+        onValueChange: (_event, selected) => applyPickerValue(target, mergePickerValue(current, selected, 'time')),
+      });
+
+      if (mode === 'time') {
+        openTime(value);
+        return;
+      }
+
+      DateTimePickerAndroid.open({
+        mode: 'date',
+        value,
+        minimumDate,
+        onValueChange: (_event, selected) => {
+          const date = mergePickerValue(value, selected, 'date');
+          applyPickerValue(target, date);
+          openTime(date);
+        },
+      });
+      return;
+    }
+
+    if (Platform.OS === 'ios') setInlinePicker({ target, mode, value, minimumDate });
+  };
+
+  const selectDuration = (minutes: DurationMinutes) => {
+    setInlinePicker(null);
+    setDuration(minutes);
+    setEndDate(addMinutes(startDate, minutes));
+  };
+
+  const changeRentalMode = (mode: 'fixed' | 'open') => {
+    setInlinePicker(null);
+    setRentalMode(mode);
+    if (mode === 'fixed' && duration !== null) setEndDate(addMinutes(startDate, duration));
   };
 
   const hours = rentalMode === 'fixed'
@@ -374,36 +402,141 @@ export const ReserveSpot: React.FC = () => {
       color: colors.textSecondary,
       textAlign: 'center',
     },
-    dateTimeGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 12,
+    dateTimeControls: {
+      gap: spacing.lg,
     },
-    inputGroup: {
-      width: '48%',
+    scheduleGroup: {
+      gap: spacing.sm,
+    },
+    scheduleHeading: {
+      ...typography.h6,
+      color: colors.textPrimary,
+    },
+    dateTimeRow: {
+      flexDirection: 'row',
+      gap: spacing.sm,
+    },
+    dateTimeStack: {
+      gap: spacing.sm,
+    },
+    dateInputGroup: {
+      flex: 2,
+      minWidth: 0,
+    },
+    timeInputGroup: {
+      flex: 1.5,
+      minWidth: 0,
     },
     inputLabel: {
-      fontSize: 12,
-      fontWeight: '500',
-      color: colors.textSecondary,
-      marginBottom: 6,
-      paddingLeft: 4,
+      ...typography.bodySmall,
+      fontWeight: typography.weights.semibold,
+      color: colors.textPrimary,
+      marginBottom: spacing.xs,
     },
     inputContainer: {
-      position: 'relative',
-      backgroundColor: colors.surfaceSecondary,
+      backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 12,
-      paddingHorizontal: 16,
-      paddingVertical: 14,
+      borderRadius: borderRadius.xl,
+      minHeight: 48,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: spacing.xs,
+    },
+    inputActive: {
+      borderColor: colors.primary,
+      borderWidth: 2,
+      paddingHorizontal: spacing.sm - 1,
+      paddingVertical: spacing.sm - 1,
     },
     inputText: {
-      fontSize: 14,
+      ...typography.bodySmall,
+      flexShrink: 1,
       color: colors.textPrimary,
+    },
+    pickerPanel: {
+      backgroundColor: colors.surfaceSecondary,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: borderRadius.md,
+      overflow: 'hidden',
+    },
+    timePicker: {
+      // Center the native wheel so narrow cards clip the outer margins evenly.
+      width: 320,
+      alignSelf: 'center',
+    },
+    pickerActions: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      paddingHorizontal: spacing.sm,
+      borderTopWidth: 1,
+      borderColor: colors.border,
+    },
+    pickerAction: {
+      minHeight: 48,
+      flex: 1,
+      paddingHorizontal: spacing.xs,
+      paddingVertical: spacing.sm,
+      justifyContent: 'center',
+    },
+    pickerActionText: {
+      ...typography.buttonSmall,
+      color: colors.textPrimary,
+      textAlign: 'center',
+    },
+    durationGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      justifyContent: 'center',
+      rowGap: spacing.sm,
+      // Keep the outer tile edges aligned with the form while sharing an 8-point gutter.
+      marginHorizontal: -spacing.sm / 2,
+    },
+    durationList: {
+      gap: spacing.sm,
+    },
+    durationColumn: {
+      width: '33.3333%',
+      paddingHorizontal: spacing.sm / 2,
+    },
+    durationOption: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 48,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.sm,
+      justifyContent: 'center',
+      alignItems: 'center',
+      borderRadius: borderRadius.xl,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surfaceSecondary,
+    },
+    durationOptionRow: {
+      flexDirection: 'row',
+      justifyContent: 'flex-start',
+      gap: spacing.sm,
+    },
+    durationOptionSelected: {
+      borderColor: colors.primary,
+      backgroundColor: colors.authTabBackground,
+    },
+    durationLabel: {
+      ...typography.bodySmall,
+      fontWeight: typography.weights.medium,
+      color: colors.textPrimary,
+      textAlign: 'center',
+    },
+    durationRowLabel: {
+      flexShrink: 1,
+      textAlign: 'left',
+    },
+    durationLabelSelected: {
+      fontWeight: typography.weights.semibold,
     },
     vehicleList: {
       gap: 10,
@@ -632,6 +765,97 @@ export const ReserveSpot: React.FC = () => {
   const spotLevel = spot?.level || '';
   const spotNumber = spot?.spotNumber || spot?.slotNumber || '';
 
+  const renderScheduleGroup = (target: PickerTarget, label: string, value: Date) => {
+    const picker = inlinePicker?.target === target ? inlinePicker : null;
+    const dateText = formatDate(value);
+    const timeText = formatTime(value);
+
+    return (
+      <View style={styles.scheduleGroup}>
+        <Text accessibilityRole="header" style={styles.scheduleHeading}>{label}</Text>
+        <View style={stackScheduleFields ? styles.dateTimeStack : styles.dateTimeRow}>
+          <View style={!stackScheduleFields && styles.dateInputGroup}>
+            <Text style={styles.inputLabel}>Date</Text>
+            <TouchableOpacity
+              style={[styles.inputContainer, picker?.mode === 'date' && styles.inputActive]}
+              accessibilityRole="button"
+              accessibilityLabel={`${label} Date`}
+              accessibilityValue={{ text: dateText }}
+              accessibilityState={{ expanded: picker?.mode === 'date' }}
+              onPress={() => openPicker(target, 'date')}
+            >
+              <Text style={styles.inputText}>{dateText}</Text>
+              <MaterialCommunityIcons name="calendar-outline" size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+          <View style={!stackScheduleFields && styles.timeInputGroup}>
+            <Text style={styles.inputLabel}>Time</Text>
+            <TouchableOpacity
+              style={[styles.inputContainer, picker?.mode === 'time' && styles.inputActive]}
+              accessibilityRole="button"
+              accessibilityLabel={`${label} Time`}
+              accessibilityValue={{ text: timeText }}
+              accessibilityState={{ expanded: picker?.mode === 'time' }}
+              onPress={() => openPicker(target, 'time')}
+            >
+              <Text style={styles.inputText}>{timeText}</Text>
+              <MaterialCommunityIcons name="clock-outline" size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        </View>
+        {picker?.mode === 'date' && (
+          <DateTimePicker
+            testID={`${target}-date-picker`}
+            value={value}
+            mode="date"
+            themeVariant={isDark ? 'dark' : 'light'}
+            minimumDate={picker.minimumDate}
+            onValueChange={(_event, selected) => applyPickerValue(target, mergePickerValue(value, selected, 'date'))}
+            onDismiss={() => setInlinePicker(null)}
+          />
+        )}
+        {picker?.mode === 'time' && (
+          <View style={styles.pickerPanel}>
+            <DateTimePicker
+              testID={`${target}-time-picker`}
+              value={picker.value}
+              mode="time"
+              display="spinner"
+              style={styles.timePicker}
+              themeVariant={isDark ? 'dark' : 'light'}
+              minimumDate={picker.minimumDate}
+              onValueChange={(_event, selected) => setInlinePicker((current) =>
+                current?.target === target && current.mode === 'time'
+                  ? { ...current, value: mergePickerValue(value, selected, 'time') }
+                  : current
+              )}
+              onDismiss={() => setInlinePicker(null)}
+            />
+            <View style={styles.pickerActions}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={styles.pickerAction}
+                onPress={() => setInlinePicker(null)}
+              >
+                <Text style={styles.pickerActionText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                accessibilityRole="button"
+                style={styles.pickerAction}
+                onPress={() => {
+                  applyPickerValue(target, picker.value);
+                  setInlinePicker(null);
+                }}
+              >
+                <Text style={styles.pickerActionText}>Done</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </View>
+    );
+  };
+
   return (
     <View style={styles.container}>
       <StatusBar style={statusBarStyle} />
@@ -677,7 +901,7 @@ export const ReserveSpot: React.FC = () => {
                 styles.rentalModeOption,
                 rentalMode === 'fixed' && styles.rentalModeOptionActive
               ]}
-              onPress={() => setRentalMode('fixed')}
+              onPress={() => changeRentalMode('fixed')}
             >
               <View style={styles.rentalModeIcon}>
                 <MaterialCommunityIcons name="timer-outline" size={32} color={colors.textPrimary} />
@@ -696,7 +920,7 @@ export const ReserveSpot: React.FC = () => {
                 styles.rentalModeOption,
                 rentalMode === 'open' && styles.rentalModeOptionActive
               ]}
-              onPress={() => setRentalMode('open')}
+              onPress={() => changeRentalMode('open')}
             >
               <View style={styles.rentalModeIcon}>
                 <MaterialCommunityIcons name="lock-open-outline" size={32} color={colors.textPrimary} />
@@ -714,70 +938,52 @@ export const ReserveSpot: React.FC = () => {
 
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Select Date & Time</Text>
-          <View style={styles.dateTimeGrid}>
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Entry Date</Text>
-              <TouchableOpacity
-                style={styles.inputContainer}
-                onPress={() => openPicker('startDate')}
-              >
-                <Text style={styles.inputText}>{formatDate(startDate)}</Text>
-                <MaterialCommunityIcons name="calendar-outline" size={16} color={colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-            <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Entry Time</Text>
-              <TouchableOpacity
-                style={styles.inputContainer}
-                onPress={() => {
-                  setPickerTarget('startDate');
-                  setPickerMode('time');
-                  setShowPicker(true);
-                }}
-              >
-                <Text style={styles.inputText}>{formatTime(startDate)}</Text>
-                <MaterialCommunityIcons name="clock-outline" size={16} color={colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
+          <View style={styles.dateTimeControls}>
+            {renderScheduleGroup('startDate', 'Entry', startDate)}
             {rentalMode === 'fixed' && (
               <>
-                <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Exit Date</Text>
-                  <TouchableOpacity
-                    style={styles.inputContainer}
-                    onPress={() => openPicker('endDate')}
-                  >
-                    <Text style={styles.inputText}>{formatDate(endDate)}</Text>
-                    <MaterialCommunityIcons name="calendar-outline" size={16} color={colors.textSecondary} />
-                  </TouchableOpacity>
+                <View style={styles.scheduleGroup} accessibilityRole="radiogroup" accessibilityLabel="Reservation duration">
+                  <Text accessibilityRole="header" style={styles.scheduleHeading}>Duration</Text>
+                  <View style={stackDurationPresets ? styles.durationList : styles.durationGrid}>
+                    {durationPresets.map(({ minutes, label }) => {
+                      const selected = duration === minutes;
+                      return (
+                        <View key={minutes} style={!stackDurationPresets && styles.durationColumn}>
+                          <TouchableOpacity
+                            accessibilityRole="radio"
+                            accessibilityLabel={label}
+                            accessibilityState={{ checked: selected }}
+                            style={[
+                              styles.durationOption,
+                              stackDurationPresets && styles.durationOptionRow,
+                              selected && styles.durationOptionSelected,
+                            ]}
+                            onPress={() => selectDuration(minutes)}
+                          >
+                            {stackDurationPresets && (
+                              <MaterialCommunityIcons
+                                name={selected ? 'radiobox-marked' : 'radiobox-blank'}
+                                size={20}
+                                color={selected ? colors.primary : colors.textSecondary}
+                              />
+                            )}
+                            <Text style={[
+                              styles.durationLabel,
+                              stackDurationPresets && styles.durationRowLabel,
+                              selected && styles.durationLabelSelected,
+                            ]}>
+                              {label}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      );
+                    })}
+                  </View>
                 </View>
-                <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Exit Time</Text>
-                  <TouchableOpacity
-                    style={styles.inputContainer}
-                    onPress={() => {
-                      setPickerTarget('endDate');
-                      setPickerMode('time');
-                      setShowPicker(true);
-                    }}
-                  >
-                    <Text style={styles.inputText}>{formatTime(endDate)}</Text>
-                    <MaterialCommunityIcons name="clock-outline" size={16} color={colors.textSecondary} />
-                  </TouchableOpacity>
-                </View>
+                {renderScheduleGroup('endDate', 'Exit', endDate)}
               </>
             )}
           </View>
-          {showPicker && (
-            <DateTimePicker
-              value={pickerTarget === 'startDate' ? startDate : endDate}
-              mode={pickerMode}
-              minimumDate={
-                pickerTarget === 'startDate' ? new Date() : startDate
-              }
-              onChange={onPickerChange}
-            />
-          )}
         </View>
 
         <View style={styles.section}>

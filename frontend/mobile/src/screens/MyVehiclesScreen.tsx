@@ -271,6 +271,8 @@ export const MyVehiclesScreen: React.FC = () => {
     );
   };
 
+  const showAddVehicleButton = vehicles.length > 0 || showInitialLoading || showInitialFailure;
+
   return (
     <View style={styles.container}>
       <StatusBar style={statusBarStyle} />
@@ -278,16 +280,6 @@ export const MyVehiclesScreen: React.FC = () => {
         <AppHeader
           title="My Vehicles"
           onBack={handleBack}
-          rightAction={
-            <TouchableOpacity
-              onPress={handleAddVehicle}
-              style={styles.addButton}
-              accessibilityRole="button"
-              accessibilityLabel="Add vehicle"
-            >
-              <MaterialCommunityIcons name="plus" size={26} color={colors.primary} />
-            </TouchableOpacity>
-          }
         />
       </SafeAreaView>
 
@@ -307,6 +299,15 @@ export const MyVehiclesScreen: React.FC = () => {
         renderItem={renderVehicle}
         keyExtractor={keyExtractor}
         ListEmptyComponent={renderEmptyState}
+        ListFooterComponent={showAddVehicleButton ? (
+          <Button
+            title="Add Vehicle"
+            onPress={handleAddVehicle}
+            variant="primary"
+            icon="plus"
+            style={styles.addVehicleButton}
+          />
+        ) : undefined}
         refreshing={refreshing}
         onRefresh={onRefresh}
         showsVerticalScrollIndicator={false}
@@ -327,18 +328,9 @@ const createStyles = (colors: ReturnType<typeof useTheme>['colors']) => StyleShe
     flex: 1,
     backgroundColor: colors.surfaceSecondary,
   },
-  addButton: {
-    minWidth: 44,
-    minHeight: 44,
-    borderRadius: 22,
-    backgroundColor: colors.headerActionBackground,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: colors.headerActionShadow,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 4,
-    elevation: 3,
+  addVehicleButton: {
+    minHeight: 48,
+    width: '100%',
   },
   errorBanner: {
     backgroundColor: colors.error + '20',

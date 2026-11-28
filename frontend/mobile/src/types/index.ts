@@ -1,3 +1,5 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
+
 // User types
 export interface User {
   id: string;
@@ -126,17 +128,47 @@ export interface Payment {
 export type RootStackParamList = {
   Auth: undefined;
   Main: undefined;
-  MainTabs: undefined;
+  MainTabs: NavigatorScreenParams<MainTabParamList> | undefined;
   ParkingDetail: { spotId: string };
   Reservation: { spotId: string };
   ListSpot: { listingId?: number; mode?: 'edit' } | undefined;
-  QRScanner: { mode?: 'checkin' | 'checkout'; bookingId?: string } | undefined;
+  QRScanner: {
+    mode?: 'checkin' | 'checkout' | 'walkin';
+    bookingId?: string | number;
+    sessionId?: string | number;
+    listingTitle?: string;
+    listingAddress?: string;
+    hourlyRate?: number;
+    walkInSession?: { id: number; status: string; checkInTime?: string; checkOutTime?: string; agreedHourlyRate?: number; overdueAt?: string | null; totalAmount?: number; payments?: Array<{ id: number; amount: number; status: string; paymentMethod: string; purpose?: string }> };
+  } | undefined;
   QRGenerator: undefined;
   WriteReview: { spotId: string | number };
   EditProfile: undefined;
-  Payment: { bookingId: number; amount: number };
-  PaymentSuccess: { paymentId: number; bookingId: number; paymentMethod: string; rentalMode?: 'fixed' | 'open'; };
-  PaymentFailed: { error: string; bookingId: number };
+  Payment: {
+    bookingId?: number;
+    amount: number;
+    spotId?: number | string;
+    spotName?: string;
+    spotAddress?: string;
+    startTime?: string;
+    endTime?: string;
+    createBookingOnSuccess?: boolean;
+    rentalMode?: 'fixed' | 'open';
+    maxDuration?: number;
+    vehicleId?: number;
+  };
+  PaymentSuccess: {
+    paymentId: number | string;
+    bookingId: number;
+    amount: number;
+    spotName: string;
+    spotAddress: string;
+    startTime: string;
+    endTime: string;
+    paymentMethod: string;
+    rentalMode?: 'fixed' | 'open';
+  };
+  PaymentFailed: { error: string; bookingId?: number };
   PaymentMethods: undefined;
   Earnings: undefined;
   MyListings: undefined;
@@ -266,6 +298,10 @@ export interface MarketplaceListing {
   reviewCount: number;
   distance?: number;
   availability: boolean;
+  status?: string;
+  pauseBlocked?: boolean;
+  pauseBlockedReason?: string | null;
+  activeWalkInSessions?: Array<{ id: number; overdueAt?: string | null; user?: { id: number; name: string } }>;
   zoneId?: number;
 }
 
@@ -325,6 +361,7 @@ export interface MarketplaceBooking {
   rentalMode: 'fixed' | 'hourly';
   qrCode?: string;
   sessionId?: number;
+  sessions?: Array<{ id: number; status: string; checkInTime?: string; checkOutTime?: string; agreedHourlyRate?: number; overdueAt?: string | null; totalAmount?: number; payments?: Array<{ id: number; amount: number; status: string; paymentMethod: string; purpose?: string }> }>;
   createdAt: string;
 }
 

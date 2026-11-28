@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -6,15 +6,15 @@ import {
   ScrollView,
   TouchableOpacity,
   Animated,
-  Image,
   Alert,
+  BackHandler,
   Linking,
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { useNavigation, useRoute } from '@react-navigation/native';
-import { StackNavigationProp } from '@react-navigation/stack';
+import { RouteProp, useFocusEffect, useNavigation, useRoute } from '@react-navigation/native';
+import type { StackNavigationProp } from '@react-navigation/stack';
 import { RootStackParamList } from '../types';
 import { useTheme } from '../context/ThemeContext';
 import { AppHeader } from '../components/AppHeader';
@@ -22,15 +22,15 @@ import { useStatusBarStyle } from '../hooks/useStatusBarStyle';
 import { getCheckInAvailability } from '../utils/checkInWindow';
 
 export const BookingConfirmed: React.FC = () => {
-  const navigation = useNavigation<any>();
-  const route = useRoute();
+  const navigation = useNavigation<StackNavigationProp<RootStackParamList, 'PaymentSuccess'>>();
+  const route = useRoute<RouteProp<RootStackParamList, 'PaymentSuccess'>>();
   const { colors } = useTheme();
   const statusBarStyle = useStatusBarStyle();
-  const { paymentId, bookingId, amount, spotName, spotAddress, startTime, endTime, paymentMethod, rentalMode } = route.params as any;
+  const { bookingId, amount, spotName, spotAddress, startTime, endTime, paymentMethod, rentalMode } = route.params;
   const [now, setNow] = useState(Date.now());
   const checkIn = getCheckInAvailability({ status: 'confirmed', rentalMode, startTime, endTime }, now);
-  const scaleAnim = new Animated.Value(0);
-  const fadeAnim = new Animated.Value(0);
+  const [scaleAnim] = useState(() => new Animated.Value(0));
+  const [fadeAnim] = useState(() => new Animated.Value(0));
 
   const formatDate = (dateStr: string) => {
     if (!dateStr) return 'N/A';
@@ -60,7 +60,7 @@ export const BookingConfirmed: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    Animated.sequence([
+    const animation = Animated.sequence([
       Animated.spring(scaleAnim, {
         toValue: 1,
         friction: 3,
@@ -72,15 +72,23 @@ export const BookingConfirmed: React.FC = () => {
         duration: 300,
         useNativeDriver: true,
       }),
-    ]).start();
-  }, []);
+    ]);
+    animation.start();
+    return () => animation.stop();
+  }, [scaleAnim, fadeAnim]);
 
-  const handleClose = () => {
-    navigation.navigate('MainTabs' as never);
-  };
+  const handleClose = useCallback(() => navigation.popTo('MainTabs'), [navigation]);
+
+  useFocusEffect(useCallback(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleClose();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [handleClose]));
 
   const handleViewBooking = () => {
-    navigation.navigate('MainTabs', { screen: 'MyBookings' } as never);
+    navigation.popTo('MainTabs', { screen: 'MyBookings' });
   };
 
   const handleDownloadReceipt = () => {
@@ -88,7 +96,7 @@ export const BookingConfirmed: React.FC = () => {
   };
 
   const handleScanToCheckIn = () => {
-    navigation.navigate('QRScanner' as never, { mode: 'checkin', bookingId } as never);
+    navigation.navigate('QRScanner', { mode: 'checkin', bookingId });
   };
 
   const getHeaderTitle = () => {
