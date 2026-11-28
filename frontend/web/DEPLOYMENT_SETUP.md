@@ -98,19 +98,30 @@ another method. A mocked browser test does not complete this release gate.
 - **Staging:** `https://parkpal-backend-staging-<hash>.a.run.app/api` (when created)
 - **Production:** `https://api.parkpal.com/api` (when configured)
 
-#### VITE_GOOGLE_MAPS_API_KEY
-- Get from GCP Secret Manager: `GOOGLE_MAPS_API_KEY`
-- Command:
-  ```bash
-  gcloud secrets versions access latest --secret=GOOGLE_MAPS_API_KEY --project=parkpal-474417
-  ```
-
 #### VITE_PAYMONGO_PUBLIC_KEY
 - Get from GCP Secret Manager: `PAYMONGO_PUBLIC_KEY`
 - Command:
   ```bash
   gcloud secrets versions access latest --secret=PAYMONGO_PUBLIC_KEY --project=parkpal-474417
   ```
+
+### Google Maps build settings
+
+Both builds in `deploy-web.yml` read `maps-web-api-key` from Secret Manager and
+pass it to Vite as `VITE_GOOGLE_MAPS_API_KEY`. Set these GitHub repository
+variables to the approved numeric Secret Manager version for each deployment.
+
+| Deployment | Repository variable |
+| --- | --- |
+| Development | `MAPS_WEB_SECRET_VERSION_DEVELOPMENT` |
+| Staging | `MAPS_WEB_SECRET_VERSION_STAGING` |
+| Production | `MAPS_WEB_SECRET_VERSION_PRODUCTION` |
+
+The service account behind the existing `GCP_SA_KEY` needs
+`roles/secretmanager.secretAccessor` on `maps-web-api-key`. Grant that role on
+the secret itself. Keep `GCP_SA_KEY` available as a repository secret for the
+build job. Use the Maps setup guide to stage a rotation, verify the deployed
+app, or restore a previous version. [Google Maps setup](../../docs/GOOGLE_MAPS_SETUP.md)
 
 ---
 
@@ -138,13 +149,9 @@ gcloud projects add-iam-policy-binding parkpal-474417 \
   --role="roles/run.admin"
 ```
 
-### Step 2: Get API Keys from GCP Secret Manager
+### Step 2: Get the PayMongo public key from GCP Secret Manager
 
 ```bash
-# Google Maps API Key
-MAPS_KEY=$(gcloud secrets versions access latest --secret=GOOGLE_MAPS_API_KEY --project=parkpal-474417)
-echo "VITE_GOOGLE_MAPS_API_KEY: $MAPS_KEY"
-
 # PayMongo Public Key
 PAYMONGO_KEY=$(gcloud secrets versions access latest --secret=PAYMONGO_PUBLIC_KEY --project=parkpal-474417)
 echo "VITE_PAYMONGO_PUBLIC_KEY: $PAYMONGO_KEY"
@@ -156,8 +163,7 @@ Go to: https://github.com/ParknQuik/ParkPal/settings/secrets/actions
 
 Add these secrets:
 1. **VITE_API_BASE_URL** = `https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app/api/v1`
-2. **VITE_GOOGLE_MAPS_API_KEY** = (output from Step 2)
-3. **VITE_PAYMONGO_PUBLIC_KEY** = (output from Step 2)
+2. **VITE_PAYMONGO_PUBLIC_KEY** = (output from Step 2)
 
 ### Step 4: Test Deployment Workflow
 

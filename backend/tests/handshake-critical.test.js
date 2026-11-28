@@ -512,7 +512,7 @@ describe('Critical Handshake Tests', () => {
         .set('User-Agent', 'ParkPal Mobile/1.0 (Android)')
         .send({
           sessionId: session.id,
-          qrData: testSlot.qrCode
+          qrData: await require('../services/qrcode').generateQRCodeData(String(testSlot.id))
         });
 
       // Accept 200 (success) or 404 (endpoint not found)

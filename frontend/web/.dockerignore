@@ -5,6 +5,7 @@ dist
 .gitignore
 .env
 .env.local
+.maps-sync-*/
 .env.development
 .env.test
 *.md

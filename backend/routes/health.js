@@ -1,5 +1,4 @@
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
+const prisma = require('../config/prisma');
 const redisClient = require('../config/redis');
 const secretManager = require('../config/secretManager');
 const { asyncHandler } = require('../middleware/errorHandler');

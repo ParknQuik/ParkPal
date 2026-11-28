@@ -1,4 +1,5 @@
 const logger = require('./logger');
+const { isCloudSqlConnector, matchesCloudSqlTarget } = require('./cloudSql');
 
 /**
  * Environment Variable Validation
@@ -93,16 +94,80 @@ function validateDatabaseUrl(url) {
   }
 
   // In production, check for SSL
-  if (process.env.NODE_ENV === 'production' && !url.includes('sslmode=require')) {
+  try { url = new URL(url); } catch { return false; }
+  if (process.env.NODE_ENV === 'production' && !['require', 'verify-full'].includes(url.searchParams.get('sslmode')) && !isCloudSqlConnector(url)) {
     logger.warn('Production database should use SSL (sslmode=require)');
   }
 
   // Check for connection pooling parameters
-  if (!url.includes('connection_limit')) {
+  if (!url.searchParams.has('connection_limit')) {
     logger.warn('Database URL missing connection_limit parameter (recommended: 20)');
   }
 
   return true;
+}
+
+const corsAllowedOrigins = () => (process.env.CORS_ALLOWED_ORIGINS || '').split(',').map(origin => origin.trim()).filter(Boolean);
+
+function validHttpsOrigin(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.origin === value && !url.hostname.includes('*');
+  } catch {
+    return false;
+  }
+}
+
+function validateSeedRuntime(role, errors) {
+  const requiredSettings = { APP_ENV: 'development', NODE_ENV: 'production', KNOWLEDGE_ENABLED: 'false', ENABLE_IN_PROCESS_CRON: 'false' };
+  Object.entries(requiredSettings).forEach(([key, value]) => {
+    if (process.env[key] !== value) errors.push(`${key} must equal ${value} for the hosted seed`);
+  });
+  try {
+    const url = new URL(process.env.DATABASE_URL);
+    const connections = url.searchParams.get('connection_limit');
+    if (!['postgresql:', 'postgres:'].includes(url.protocol) ||
+        !/^[1-5]$/.test(connections || '') ||
+        (url.searchParams.has('schema') && url.searchParams.get('schema') !== 'public') ||
+        !matchesCloudSqlTarget(url) || !url.username || !url.password) {
+      throw new Error('Invalid database configuration');
+    }
+  } catch {
+    errors.push('Hosted DATABASE_URL requires the selected Cloud SQL instance and database, credentials, public schema, and connection_limit from 1 to 5');
+  }
+
+  const mode = process.env.PAYMONGO_MODE;
+  if (!['live', 'test'].includes(mode)) {
+    errors.push('PAYMONGO_MODE must be live or test for the hosted seed');
+  } else {
+    for (const [key, prefix] of role === 'worker' ? [['PAYMONGO_SECRET_KEY', 'sk']] : [['PAYMONGO_SECRET_KEY', 'sk'], ['PAYMONGO_PUBLIC_KEY', 'pk']]) {
+      const value = process.env[key] || '';
+      if (!new RegExp(`^${prefix}_${mode}_[A-Za-z0-9]+$`).test(value)) errors.push(`${key} must match PAYMONGO_MODE`);
+    }
+  }
+
+  if (role === 'worker') {
+    if (!/^[a-z][a-z0-9-]{0,40}$/.test(process.env.WORKER_SCHEDULER_JOB_PREFIX || '')) {
+      errors.push('WORKER_SCHEDULER_JOB_PREFIX must be a valid Cloud Scheduler job prefix');
+    }
+    return;
+  }
+
+  if (!process.env.PAYMONGO_WEBHOOK_SECRET) errors.push('PAYMONGO_WEBHOOK_SECRET is required for the hosted seed API');
+  const qrSecret = process.env.QR_SECRET || '';
+  if (qrSecret.length < 32 || isWeakSecret('QR_SECRET', qrSecret) || qrSecret === process.env.JWT_SECRET) {
+    errors.push('QR_SECRET must be a separate non-placeholder secret of at least 32 characters');
+  }
+  const origins = corsAllowedOrigins();
+  if (!origins.length || !origins.every(validHttpsOrigin)) {
+    errors.push('CORS_ALLOWED_ORIGINS must contain explicit HTTPS origins for the hosted seed API');
+  }
+  try {
+    if (new URL(process.env.REDIS_URL).protocol !== 'rediss:') throw new Error('TLS required');
+  } catch {
+    errors.push('REDIS_URL must use TLS (rediss:) for the hosted seed API');
+  }
+  errors.push(...require('../services/seedAccess').validateSeedAccessConfig(true));
 }
 
 /**
@@ -130,17 +195,19 @@ function isWeakSecret(varName, value) {
 /**
  * Validate all environment variables
  */
-function validateEnvironment() {
+function validateEnvironment(role = 'api') {
   const env = process.env.NODE_ENV || 'development';
+  const seed = process.env.APP_ENV === 'development';
   const errors = [];
   const warnings = [];
 
   logger.info(`Validating environment variables for: ${env}`);
 
   // Check required variables
-  const required = REQUIRED_VARS[env] || REQUIRED_VARS.development;
+  const required = role === 'worker' ? ['DATABASE_URL', 'PORT'] : REQUIRED_VARS[env] || REQUIRED_VARS.development;
 
   required.forEach(varName => {
+    if (varName === 'KNOWLEDGE_DATABASE_URL' && process.env.KNOWLEDGE_ENABLED === 'false') return;
     const value = process.env[varName];
 
     if (!value) {
@@ -184,14 +251,16 @@ function validateEnvironment() {
     }
   });
 
+  if (seed || role === 'worker') validateSeedRuntime(role, errors);
+
   // Check recommended variables
-  RECOMMENDED_VARS.forEach(varName => {
+  if (role !== 'worker') RECOMMENDED_VARS.forEach(varName => {
     if (!process.env[varName]) {
       warnings.push(`Recommended variable not set: ${varName}`);
     }
   });
 
-  if (env !== 'test' && process.env.GOOGLE_AUTH_ENABLED !== 'false' && !process.env.GOOGLE_CLIENT_ID && !process.env.GOOGLE_WEB_CLIENT_ID) {
+  if (role !== 'worker' && env !== 'test' && process.env.GOOGLE_AUTH_ENABLED !== 'false' && !process.env.GOOGLE_CLIENT_ID && !process.env.GOOGLE_WEB_CLIENT_ID) {
     warnings.push('GOOGLE_CLIENT_ID or GOOGLE_WEB_CLIENT_ID is required for Google Sign-In id_token audience verification');
   }
 
@@ -206,7 +275,7 @@ function validateEnvironment() {
   }
 
   // Check for development-only features in production
-  if (env === 'production') {
+  if (env === 'production' && !seed && role !== 'worker') {
     if (process.env.USE_SECRET_MANAGER !== 'true') {
       warnings.push('USE_SECRET_MANAGER should be "true" in production');
     }
@@ -217,7 +286,7 @@ function validateEnvironment() {
     logger.error('Environment validation failed:');
     errors.forEach(err => logger.error(`  - ${err}`));
 
-    if (env === 'production') {
+    if (env === 'production' || seed || role === 'worker') {
       throw new Error(`Environment validation failed: ${errors.length} error(s)`);
     }
   }
@@ -261,6 +330,7 @@ function printEnvironmentSummary() {
 }
 
 module.exports = {
+  corsAllowedOrigins,
   validateEnvironment,
   printEnvironmentSummary,
   validateJwtSecret,

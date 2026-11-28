@@ -6,13 +6,13 @@
  */
 
 const express = require('express');
-const router = express.Router();
 
 /**
  * Mount all v1 route modules
  * Each route module handles its own endpoints
  */
 module.exports = (authLimiter) => {
+  const router = express.Router();
   const authLimiters = typeof authLimiter === 'function'
     ? { login: authLimiter, register: authLimiter, reset: authLimiter }
     : authLimiter;
@@ -33,7 +33,6 @@ module.exports = (authLimiter) => {
   const notificationsRoutes = require('../notifications');
   const earningsRoutes = require('../earnings');
   const pointsRoutes = require('../points');
-  const knowledgeAdminRoutes = require('../knowledgeAdmin');
   const adminMetricsRoutes = require('../adminMetrics');
 
   // Health routes (no auth required)
@@ -51,7 +50,7 @@ module.exports = (authLimiter) => {
   const adminRoutes = require('../admin');
   adminRoutes(router);
   adminMetricsRoutes(router);
-  knowledgeAdminRoutes(router);
+  if (process.env.KNOWLEDGE_ENABLED !== 'false') require('../knowledgeAdmin')(router);
 
   // Other routes
   parkingRoutes(router);

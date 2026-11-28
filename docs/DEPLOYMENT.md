@@ -1,20 +1,262 @@
 # ParkPal Deployment Guide
 
-**Last Updated:** February 24, 2026
-**Current Status:** ✅ Backend deployed, ⏳ Frontend pending
+## Table of Contents
+
+1. [Development seed runbook](#development-seed-runbook)
+2. [Overview](#overview)
+3. [Current Deployment Status](#current-deployment-status)
+4. [GCP Infrastructure](#gcp-infrastructure)
+5. [Backend Deployment](#backend-deployment)
+6. [Frontend Deployment](#frontend-deployment)
+7. [Database Migrations](#database-migrations)
+8. [CI/CD Pipeline](#cicd-pipeline)
+9. [Troubleshooting](#troubleshooting)
 
 ---
 
-## Table of Contents
+## Development seed runbook
 
-1. [Overview](#overview)
-2. [Current Deployment Status](#current-deployment-status)
-3. [GCP Infrastructure](#gcp-infrastructure)
-4. [Backend Deployment](#backend-deployment)
-5. [Frontend Deployment](#frontend-deployment)
-6. [Database Migrations](#database-migrations)
-7. [CI/CD Pipeline](#cicd-pipeline)
-8. [Troubleshooting](#troubleshooting)
+The seed uses the existing `parkpal-backend-dev` service in `parkpal-474417`,
+Singapore (`asia-southeast1`), with a private `parkpal-backend-dev-worker` and
+dedicated `parkpal_seed` database. GitHub uses the `development` environment on
+`dev`. The API and worker use production runtime settings, request-based billing,
+one vCPU, 512 MiB, and zero to one instance each. The worker's concurrency is one.
+Only the worker runs hosted scheduled work. Knowledge stays local.
+
+### Inventory and rehearsal
+
+Record the UTC time, active API traffic and image digests, Cloud SQL and
+database identity, secret **version metadata**, actual web and EAS client API
+URLs, and PayMongo live and sandbox webhook IDs, events and destinations.
+Keep secret payloads out of the record and check for active bookings, unsettled
+payments and producers using the legacy database before changing targets.
+Verify the current stable API and web origins,
+`https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app` and
+`https://parkpal-web-dev-cxntrkjjmq-as.a.run.app`.
+
+Read-only preflight on November 21, 2026 found API revision
+`parkpal-backend-dev-00046-gfh` at 100%, with a
+`parkpal-474417:asia-southeast1:parkpal-db` attachment. Cloud SQL listed no
+instances, and the Compute and Cloud Scheduler APIs were disabled. Recheck
+these observations before setup. If the prior environment contains real data,
+rehearse an approved transfer or restore and reconcile payments before cutover.
+
+Use a named isolated database such as `parkpal_rehearsal`, isolated Redis,
+controlled email recipients and PayMongo sandbox keys and webhook. For a hosted
+worker rehearsal, use a distinct private service, distinct Scheduler names,
+`PAYMONGO_MODE=test` and the candidate digest. Verify guarded app-only migrations
+on both a clean database and a representative existing app-only database, with
+`KNOWLEDGE_DATABASE_URL` absent. Verify knowledge tables or unresolved migrations
+halt rollout. Verify local knowledge startup with both database URLs and
+`npm --prefix backend run db:migrate`. Run fixtures and reset commands only on
+the isolated target. Exercise cold starts, booking concurrency, the scheduled
+work, webhooks and a database restore before promoting the seed.
+
+For the hosted rehearsal, create separate API and worker services named
+`parkpal-rehearsal-api` and `parkpal-rehearsal-worker` with separate runtime
+accounts. Use `CLOUD_SQL_CONNECTION_NAME` and `CLOUD_SQL_DATABASE_NAME=parkpal_rehearsal`
+on migration, API and worker. On strict runtime set `APP_ENV=development`,
+`NODE_ENV=production`, `KNOWLEDGE_ENABLED=false`,
+`ENABLE_IN_PROCESS_CRON=false` and `PAYMONGO_MODE=test`. Bind only pinned
+rehearsal database, OAuth, sandbox payment, email and Redis settings.
+Configure the worker's `WORKER_SCHEDULER_JOB_PREFIX=parkpal-rehearsal`
+and use the three worker paths and UTC schedules from the seed script.
+Target the rehearsal worker's own default URL for OIDC and its own Invoker
+account. Point sandbox PayMongo at the rehearsal API's webhook. Confirm the
+stable dev API retains its current revisions and bindings during rehearsal.
+
+### Prepare the seed resources
+
+- Provision or verify a Singapore Enterprise PostgreSQL `db-f1-micro` instance
+  with 10 GiB SSD, instance deletion protection, daily backups and PITR.
+  Use Cloud SQL Connector access without authorized public networks. Create
+  `parkpal_seed` and separate PostgreSQL owners/logins for migration, API,
+  and worker. The migration login owns the app schema and configures default
+  privileges. Scope each runtime login to the tables and sequences it needs.
+
+  SQL and database creation/adoption now belongs to
+  [OpenTofu](../infra/dev-seed/README.md). Import existing resources and review
+  their settings before applying; do not create/update them independently.
+
+- Start Prisma pools at three connections for the API, two for the worker,
+  and one for migration, plus one migration guard connection. Measure actual
+  PostgreSQL connection and memory headroom under load. Count all active and
+  staged revisions, reserved connections, migration and operators when
+  checking the limit. Store credential URLs with encoded usernames/passwords
+  and Cloud SQL socket query parameters, for example:
+
+  ```text
+  postgresql://ROLE:ENCODED_PASSWORD@localhost/parkpal_seed?host=/cloudsql/parkpal-474417:asia-southeast1:SQL_INSTANCE&schema=public&connection_limit=3&pool_timeout=10&connect_timeout=10&socket_timeout=30
+  ```
+
+- Prepare Direct VPC egress and the restricted Places key using the
+  [Google Maps seed egress steps](GOOGLE_MAPS_SETUP.md#development-seed-egress).
+  Provision pay-as-you-go Upstash Redis with a `rediss://` TLS URL, a spend cap,
+  and usage alerts. Use private, separate photo and extract buckets. Publish
+  a fresh `ph-metro-manila.geojson` before Monday 03:00 UTC from the trusted
+  `backend/scripts/prepare-osm-extract.py` job. The worker mounts it read-only.
+- Use these separately scoped service accounts in `parkpal-474417`.
+
+| Identity | Access |
+| --- | --- |
+| `parkpal-seed-api` | Cloud SQL Client, accessor on the API's secrets, and object access limited to the photo bucket. Scope any required `iam.serviceAccounts.signBlob` permission to this account. |
+| `parkpal-seed-worker` | Cloud SQL Client, accessor on its database URL and live PayMongo secret, and Object Viewer on the extract bucket. |
+| `parkpal-seed-migrate` | Cloud SQL Client and accessor on the migration database URL only. |
+| `parkpal-seed-scheduler` | Cloud Run Invoker on the worker only. Retain the normal Cloud Scheduler service-agent role for OIDC. |
+| Seed deployer | Workload Identity Federation through the approved repository's `dev` branch and `development` environment, image push to the backend Artifact Registry repository, read access to resource/version metadata, Cloud Run deploy and Jobs execution, and act-as on the API, worker and migration accounts. |
+
+In GitHub, protect the `development` environment and require operator approval.
+Set `SEED_WORKLOAD_IDENTITY_PROVIDER` and `SEED_DEPLOYER_SERVICE_ACCOUNT` to
+the dedicated deployer's provider and account. Configure `SEED_SQL_INSTANCE`
+(short instance ID), `SEED_FRONTEND_URL` (HTTPS web origin for payment and
+email redirects), `SEED_CORS_ALLOWED_ORIGINS` (comma-separated exact HTTPS
+origins including the client web origin), `SEED_PHOTO_BUCKET`, and
+`SEED_EXTRACT_BUCKET`. Configure only verified OAuth client IDs. Set
+`SEED_SECRET_VERSIONS` to a JSON object mapping these names to their enabled
+numeric versions.
+
+| Secret name | Where used |
+| --- | --- |
+| `parkpal-seed-api-database-url` | API `DATABASE_URL` |
+| `parkpal-seed-worker-database-url` | Worker `DATABASE_URL` |
+| `parkpal-seed-migration-database-url` | Migration `DATABASE_URL` |
+| `parkpal-seed-paymongo-secret-key` | Both services, same live `sk_live_` key |
+| `parkpal-seed-paymongo-public-key` and `parkpal-seed-paymongo-webhook-secret` | API, matching live `pk_live_` key and webhook signing secret |
+| `parkpal-seed-jwt-secret`, `parkpal-seed-admin-mfa-encryption-key`, and `parkpal-seed-qr-secret` | API |
+| `parkpal-seed-redis-url` and `parkpal-seed-resend-api-key` | API |
+| `parkpal-seed-google-maps-api-key` | API legacy Maps client configuration |
+| `parkpal-seed-invited-emails` | API, comma-separated approved users and operators |
+| `parkpal-seed-facebook-app-secret` | API when `FACEBOOK_APP_ID` is configured |
+
+The restricted Places key has a separate `GOOGLE_PLACES_SECRET_VERSION` pin.
+Keep prior versions enabled. Cloud Run injects pinned values and the runtime
+disables dynamic `latest` lookups. Verify live PayMongo registration and event
+subscriptions for the stable API's `/api/v1/payments/webhook`. Keep sandbox
+credentials and fixtures out of the live services and migration job.
+Confirm PayMongo enabled Hold Then Capture on the eligible live merchant
+account. Open-time checkout supports cash or manual capture with Visa or
+Mastercard. Before invitations, demonstrate live authorization and capture
+with an approved operator's eligible card and verify payment/booking
+reconciliation. [PayMongo Hold Then Capture](https://docs.paymongo.com/do/docs/payment-acceptance-hold-then-capture)
+
+### Stage and cut over
+
+OpenTofu now owns the development resources. Follow
+[the infrastructure adoption and rollout runbook](../infra/dev-seed/README.md)
+for bootstrap, imports and the protected saved-plan workflow. The commands in
+older deployment evidence describe the former imperative workflow.
+
+1. Dispatch `deploy-backend.yml` from `dev` with `environment=development`.
+   It only builds and publishes an immutable image digest; it does not migrate,
+   deploy services, change traffic or configure Scheduler.
+2. Supply that digest to `seed-infrastructure.yml`. First review a plan-only
+   run. Import existing resources before applying. Apply the saved plan only
+   after release evidence and the protected environment review. Keep API
+   traffic pinned to the prior revision and Scheduler paused. First creation
+   of the private worker can use its latest revision without scheduled callers.
+3. Execute the managed migration job after checking the database target and
+   compatibility with old revisions. Use a subsequent reviewed plan to add an
+   operator-only candidate tag to the exact new API revision. Check database
+   and Redis health, egress and the release checklist through that tag.
+   For promotion, pause/drain workers and retire legacy cron before overlap;
+   update explicit API and worker traffic inputs through another saved plan.
+   Verify stable endpoints, then approve a plan with Scheduler enabled.
+   Remove candidate tags through the same inputs when verification is complete.
+
+   The three UTC OIDC jobs POST to the default worker URL. Booking ticks every
+   five minutes, with reminders at ten and auto-checkout at 30 minute
+   intervals. Hourly aggregation runs at minute 05. Maintenance ticks every 15
+   minutes between 02:00 and 03:45. Metrics retention runs at 02:15,
+   coordinate cleanup at 02:30, and regional refresh Mondays at 03:00.
+4. Add cohort accounts after stable-endpoint, restore, monitoring, and budget
+   checks pass. With a secure operator Cloud SQL connection to the verified
+   database, seed allowlist, and `SEED_INVITE_ONLY=true`, run from `backend`:
+
+   ```bash
+   node scripts/provision-seed-driver.js parkpal_seed "$INVITEE_EMAIL" "$INVITEE_NAME"
+   ```
+
+   The approved identity uses password reset to set a private credential.
+   Verify the Resend sender and reset link. Self-service signups are closed.
+   Keep operators and separately provisioned hosts on the same allowlist.
+
+### Budget, alerts, and scaling
+
+| Driver | Monthly USD planning assumption |
+| --- | --- |
+| Shared-core Cloud SQL and 10 GiB SSD | About $13.11 for 730 hours before backups and PITR. Five-minute jobs keep the database active. The shared-core tier has no SLA. |
+| Public NAT and static IPv4 | About $4–$5 at low usage. The address alone is $3.65 at $0.005/hour for 730 hours. Assignments, processing, and transfer vary. |
+| Upstash pay-as-you-go | $0.20 per 100,000 commands. |
+| Cloud Scheduler | Three jobs. $0.30 if the billing account already uses all three free jobs. |
+| API and worker compute, backups, transfer, and related services | Fit within the remaining margin after actual usage and applicable free tiers. |
+
+Measure spend before admitting users and review the month-end projection
+weekly. Hold cohort expansion if a release check fails or the projection
+exceeds $20, excluding Maps and payment-provider usage fees. Configure Cloud
+Billing notifications for 50%, 90%, and 100% of actual budget and 100%
+forecast, scoped to the seed where available. Upstash has its own cap and
+alerts. [Cloud SQL pricing](https://cloud.google.com/sql/pricing) ·
+[Shared-core limits](https://docs.cloud.google.com/sql/docs/postgres/faq) ·
+[Cloud Run pricing](https://cloud.google.com/run/pricing) ·
+[Cloud NAT pricing](https://cloud.google.com/nat/pricing) ·
+[Cloud Scheduler pricing](https://cloud.google.com/scheduler/pricing) ·
+[Upstash pricing](https://upstash.com/pricing/redis)
+
+Set `SEED_SQL_INSTANCE`, `SEED_MONITORING_CHANNEL` (full Monitoring channel
+resource name) and `SEED_SQL_CONNECTION_THRESHOLD` (a measured alert
+threshold) for `bash .github/scripts/configure-seed-alerts.sh --preview`.
+Review the output and use `--apply` with an authorized operator. Test delivery
+of the API and worker error, missing-job, and Cloud SQL pressure alerts. Record
+the worker's first successful completion, which starts Monitoring's absence
+window. Check exact daily and weekly task windows against the durable run
+ledger. Also track webhook delivery, Cloud SQL availability, and disk use.
+Before raising the API replica cap, verify aggregate pool capacity, memory,
+concurrent bookings and cross-replica WebSocket fan-out/reconnect under load.
+Recalculate spend.
+
+### Roll back and restore
+
+Freeze invitations, pause and drain scheduled work, then route to recorded
+compatible revisions with their original versions still enabled. Remove all
+candidate API tags from the public service, since they can still write even
+with zero stable traffic.
+
+```bash
+bash .github/scripts/seed-scheduler.sh pause
+# Use the comma-separated tags from the API service traffic listing.
+gcloud run services update-traffic parkpal-backend-dev \
+  --remove-tags="$CANDIDATE_TAGS" --region=asia-southeast1 --project=parkpal-474417
+gcloud run services update-traffic parkpal-backend-dev \
+  --to-revisions="$PRIOR_API_REVISION=100" --region=asia-southeast1 --project=parkpal-474417
+# Only when a prior compatible worker existed.
+gcloud run services update-traffic parkpal-backend-dev-worker \
+  --to-revisions="$PRIOR_WORKER_REVISION=100" --region=asia-southeast1 --project=parkpal-474417
+```
+
+When restoring the pre-seed API, freeze cohort access at ingress first and
+keep Scheduler paused. That API can allow public registration and run its
+own cron, and its last observed health returned HTTP 503. Route to it only
+after verifying its database and payment callback, or keep the stable endpoint
+in maintenance while repairing the seed. Restore recorded service-level scale
+settings if the prior release requires them. Resume jobs only after checking
+that the restored API and worker are compatible. Reconcile uncertain refunds
+before changing PayMongo key versions because the provider scopes idempotency
+to the secret key.
+
+Handle database recovery separately. Stop booking and payment writers and
+scheduled work while retaining provider events. Clone to a new Cloud SQL
+instance at the chosen UTC restore point.
+
+```bash
+gcloud sql instances clone "$SEED_SQL_INSTANCE" "$RESTORE_INSTANCE" \
+  --point-in-time="$RESTORE_TIMESTAMP_UTC" --project=parkpal-474417
+```
+
+Verify schema and data and reconcile
+every provider payment, webhook, and refund between that point and
+resumption. Point reviewed, numbered database secrets to the verified restore
+and stage and promote a compatible pair. Keep the original instance through
+reconciliation and incident review. [Cloud SQL PITR](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/pitr)
 
 ---
 
@@ -24,7 +266,7 @@ ParkPal uses **Google Cloud Platform (GCP)** for its infrastructure:
 
 - **Backend**: Cloud Run (containerized Node.js)
 - **Database**: Cloud SQL (PostgreSQL)
-- **Caching**: Redis Cloud (external)
+- **Caching**: Upstash Redis over TLS for seed
 - **Storage**: Cloud Storage (photos)
 - **Secrets**: Secret Manager
 - **Frontend**: Firebase Hosting or Cloud Run (TBD)
@@ -48,7 +290,7 @@ ParkPal uses **Google Cloud Platform (GCP)** for its infrastructure:
 │         ┌───────┴───────┬──────────┬──────────┐            │
 │         │               │          │          │             │
 │         ▼               ▼          ▼          ▼             │
-│   Cloud SQL      Secret Manager  GCS    Redis Cloud        │
+│   Cloud SQL      Secret Manager  GCS    Upstash Redis     │
 │   PostgreSQL     (env vars)    (photos)  (caching)         │
 │                                                              │
 └─────────────────────────────────────────────────────────────┘
@@ -58,34 +300,11 @@ ParkPal uses **Google Cloud Platform (GCP)** for its infrastructure:
 
 ## Current Deployment Status
 
-### ✅ Backend - DEPLOYED
-- **Service**: `parkpal-backend-dev`
-- **URL**: https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app
-- **Environment**: Development (dev branch)
-- **Deployment Method**: GitHub Actions CI/CD (automated)
-- **Status**: Operational
-- **Health Check**: `/health` endpoint
-
-**Recent Deployment:**
-```bash
-# Last successful deployment
-Date: February 23, 2026
-Run ID: #22319635044
-Branch: dev
-Status: ✅ Success
-```
-
-### ⏳ Frontend Web - NOT DEPLOYED
-- **Status**: Workflow exists but deployment step incomplete
-- **File**: `frontend/web/.github/workflows/deploy.yml`
-- **Missing**: Actual deployment target configuration
-- **Options**: Firebase Hosting, Vercel, or Cloud Run
-
-### ⏳ Frontend Mobile - NOT DEPLOYED
-- **Status**: EAS build workflow exists but not on main branch
-- **File**: `.github/workflows/mobile-eas-build.yml`
-- **Missing**: EXPO_TOKEN secret, workflow merge to main
-- **Target**: iOS App Store + Google Play Store
+The development Cloud Run services exist. The API still needs the database
+and release evidence in the [seed runbook](#development-seed-runbook).
+Verify web with `.github/workflows/deploy-web.yml` and the stable dev URL.
+For mobile, verify the current EAS development URL and internal build before
+distributing to invited testers.
 
 ---
 
@@ -103,7 +322,10 @@ gcloud config set project parkpal-474417
 - `parkpal-staging` - Staging environment (infrastructure created, not in use)
 - `parkpal-production` - Production environment (not created yet)
 
-### Service Account
+### Legacy Service Account
+
+The inventory below describes the older deployment configuration. Use the
+scoped [seed resources](#prepare-the-seed-resources) for development seed.
 
 **Name:** `parkpal-backend-service@parkpal-474417.iam.gserviceaccount.com`
 
@@ -134,16 +356,10 @@ gcloud secrets list --project=parkpal-474417
 9. `SMTP_USER` - Email credentials
 10. `SMTP_PASS` - Email password
 
-### Cloud SQL Database
+### Legacy Cloud SQL Binding
 
-**Instance:** `parkpal-db`
-- **Region:** asia-southeast1
-- **Version:** PostgreSQL 16
-- **Tier:** db-custom-1-3840
-- **Connection Name:** `parkpal-474417:asia-southeast1:parkpal-db`
-
-**Databases:**
-- `parknquik_staging` - Active database
+Older workflows referenced `parkpal-474417:asia-southeast1:parkpal-db`.
+Check resource and database existence before relying on a historical binding.
 
 ### Cloud Storage Buckets
 
@@ -160,9 +376,11 @@ gsutil ls -p parkpal-474417
 
 ## Backend Deployment
 
-### Automated Deployment (Current)
+### Deployment workflow
 
-**Trigger:** Push to `dev`, `qa`, or `main` branch
+Pushes to `qa` and `main` trigger their existing deployment jobs. The
+development seed uses manual dispatch on `dev` and the
+[staged cutover](#stage-and-cut-over).
 
 **Workflow File:** `.github/workflows/deploy-backend.yml`
 
@@ -177,44 +395,11 @@ gsutil ls -p parkpal-474417
 
 **Deployment Time:** ~3 minutes
 
-### Manual Deployment
-
-If you need to deploy manually:
-
-```bash
-cd /Users/bryanangeloyaneza/Documents/GitHub/ParkPal
-
-# 1. Build and push Docker image
-gcloud builds submit --tag gcr.io/parkpal-474417/parkpal-backend:latest \
-  --project=parkpal-474417 backend/
-
-# 2. Deploy to Cloud Run
-gcloud run deploy parkpal-backend-dev \
-  --image gcr.io/parkpal-474417/parkpal-backend:latest \
-  --region asia-southeast1 \
-  --platform managed \
-  --allow-unauthenticated \
-  --service-account parkpal-backend-service@parkpal-474417.iam.gserviceaccount.com \
-  --set-cloudsql-instances parkpal-474417:asia-southeast1:parkpal-db \
-  --set-env-vars NODE_ENV=development,GCP_PROJECT_ID=parkpal-474417,GCS_BUCKET_NAME=parkpal-dev-photos \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest,REDIS_URL=REDIS_URL:latest,PAYMONGO_SECRET_KEY=PAYMONGO_SECRET_KEY:latest,PAYMONGO_PUBLIC_KEY=PAYMONGO_PUBLIC_KEY:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest,SMTP_HOST=SMTP_HOST:latest,SMTP_PORT=SMTP_PORT:latest,SMTP_USER=SMTP_USER:latest,SMTP_PASS=SMTP_PASS:latest \
-  --min-instances 0 \
-  --max-instances 10 \
-  --memory 512Mi \
-  --cpu 1 \
-  --timeout 300 \
-  --concurrency 80 \
-  --project parkpal-474417
-
-# 3. Verify deployment
-curl https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app/health
-```
-
 ### Environment-Specific Configurations
 
 | Branch | Environment | Service Name | GCS Bucket | Instances | Memory | CPU |
 |--------|-------------|--------------|------------|-----------|--------|-----|
-| `dev` | Development | `parkpal-backend-dev` | `parkpal-dev-photos` | 0-5 | 512Mi | 1 |
+| `dev` | Development seed | `parkpal-backend-dev` and `parkpal-backend-dev-worker` | `SEED_PHOTO_BUCKET` and `SEED_EXTRACT_BUCKET` | 0–1 per service | 512 MiB | 1 |
 | `qa` | Staging | `parkpal-backend-staging` | `parkpal-dev-photos` | 0-10 | 512Mi | 1 |
 | `main` | Production | `parkpal-backend-prod` | `parkpal-prod-photos` | 1-100 | 1Gi | 2 |
 
@@ -303,46 +488,18 @@ eas submit --platform android
 
 ### Automated Migrations (CI/CD)
 
-Migrations run automatically before each deployment via Cloud Run Job.
-
-**Job Configuration:**
-```bash
-gcloud run jobs create parkpal-backend-migrate-dev-10 \
-  --image gcr.io/parkpal-474417/parkpal-backend:latest \
-  --region asia-southeast1 \
-  --set-secrets DATABASE_URL=DATABASE_URL:latest \
-  --set-cloudsql-instances parkpal-474417:asia-southeast1:parkpal-db \
-  --service-account parkpal-backend-service@parkpal-474417.iam.gserviceaccount.com \
-  --args="sh,-c,cd /app && npx prisma migrate deploy --skip-generate" \
-  --max-retries 1 \
-  --task-timeout 10m \
-  --project parkpal-474417
-```
+Hosted deployments run `node scripts/migrate-databases.js --app-only` in a
+Cloud Run Job wired only to the app database. The legacy migration guard
+stops on knowledge tables or unresolved migrations. Review failures before
+retrying or resolving a migration. The development job uses the same immutable
+image digest as both staged services.
 
 ### Manual Migrations
 
-If you need to run migrations manually:
-
-```bash
-# Option 1: Via Cloud Run Job
-gcloud run jobs execute parkpal-backend-migrate-dev-10 \
-  --region asia-southeast1 \
-  --wait \
-  --project parkpal-474417
-
-# Option 2: Via Cloud SQL Proxy (local)
-# 1. Start proxy
-gcloud sql instances describe parkpal-db \
-  --project=parkpal-474417 \
-  --format="value(connectionName)"
-
-cloud-sql-proxy parkpal-474417:asia-southeast1:parkpal-db
-
-# 2. Run migrations
-cd backend
-DATABASE_URL="postgresql://USER:PASS@127.0.0.1:5432/parknquik_staging" \
-  npx prisma migrate deploy
-```
+Use the hosted workflow for the seed. To exercise its app migration against
+an isolated database locally, supply its `DATABASE_URL` and run
+`npm --prefix backend run db:migrate:app`. To migrate both local histories,
+use `npm --prefix backend run db:migrate` with both local URLs.
 
 ---
 
@@ -352,9 +509,9 @@ DATABASE_URL="postgresql://USER:PASS@127.0.0.1:5432/parknquik_staging" \
 
 **File:** `.github/workflows/deploy-backend.yml`
 
-**Triggers:**
-- Push to `dev`, `qa`, or `main` branches
-- Changes in `backend/**` or workflow file
+The seed job runs by manual dispatch from `dev`, with Workload Identity
+Federation and staged revisions. The remaining workflow details here apply
+to the older jobs on `qa` and `main`.
 
 **Workflow Steps:**
 
@@ -448,20 +605,11 @@ curl https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app/health | jq
 
 **Cause:** Incorrect connection string or missing Cloud SQL connection
 
-**Fix:**
-```bash
-# Get correct connection name
-gcloud sql instances describe parkpal-db \
-  --project=parkpal-474417 \
-  --format="value(connectionName)"
-
-# Update DATABASE_URL secret
-echo -n "postgresql://USER:PASS@localhost/parknquik_staging?host=/cloudsql/parkpal-474417:asia-southeast1:parkpal-db" | \
-  gcloud secrets versions add DATABASE_URL --data-file=- --project=parkpal-474417
-
-# Redeploy
-gh workflow run deploy-backend.yml --ref dev -f environment=development
-```
+Compare the instance connection name from `gcloud sql instances describe`
+with the revision's attachment and the socket in each numbered database URL.
+Verify the runtime identity and database user's permissions. For credential
+changes, create new secret versions, review the pins and rerun the
+[seed workflow](#stage-and-cut-over).
 
 #### 4. Prisma Client Not Found
 
@@ -472,19 +620,19 @@ gh workflow run deploy-backend.yml --ref dev -f environment=development
 RUN npx prisma generate
 ```
 
-And deployment includes:
-```bash
---args="sh,-c,cd /app && npx prisma migrate deploy --skip-generate"
-```
+The image needs the app schema and generated client. Run the migration job
+through the [app-only migration path](#database-migrations).
 
 #### 5. Workflow Doesn't Trigger
 
 **Cause:** Branch protection or paths filter
 
 **Check:**
-- Push is to `dev`, `qa`, or `main`
-- Changes are in `backend/**` or `.github/workflows/`
-- Branch protection allows automated workflows
+- For the seed, dispatch the workflow from `dev` and review the
+  `development` environment approval, branch restrictions and Workload
+  Identity Federation settings.
+- For staging or production, verify the push to `qa` or `main` includes paths
+  selected by the workflow.
 
 **Manual Trigger:**
 ```bash
@@ -550,16 +698,8 @@ curl https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app/health
 
 ## Cost Estimates
 
-### Current Monthly Costs (Development)
-
-| Service | Configuration | Monthly Cost |
-|---------|---------------|--------------|
-| Cloud SQL | db-custom-1-3840 | $80 |
-| Cloud Run | 0-10 instances | $0-15 |
-| Cloud Storage | 3 buckets | $2 |
-| Secret Manager | 10 secrets | $0 (free tier) |
-| Redis Cloud | External | $5 |
-| **Total** | | **~$87-102** |
+See the [seed budget and cost assumptions](#budget-alerts-and-scaling) for
+development. Confirm actual billing and forecast before invitations.
 
 ### Production Estimates (Future)
 
@@ -575,23 +715,9 @@ curl https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app/health
 
 ## Next Steps
 
-### Immediate (Blocking)
-1. ✅ Backend deployed to Cloud Run
-2. ⏳ Deploy web frontend (Firebase Hosting or Vercel)
-3. ⏳ Setup mobile EAS builds
-4. ⏳ Configure Redis connection (currently down)
-
-### Short Term (This Week)
-5. Test staging deployment (`qa` branch)
-6. Add monitoring/alerting
-7. Setup custom domain
-8. Configure CORS properly
-
-### Medium Term (Before Beta Launch)
-9. Submit mobile apps to stores
-10. Load testing validation
-11. Production environment setup
-12. Beta user rollout plan
+Complete the [development seed release checks](BETA_READINESS_CHECKLIST.md#required-before-the-dev-seed-cohort)
+before inviting the cohort. The broader beta checklist governs app-store
+distribution and expansion.
 
 ---
 

@@ -245,10 +245,8 @@ Create webhook pointing to: https://your-domain.com/api/v1/payments/webhook" \
 # ==============================================================================
 
 create_secret "google-maps-api-key" \
-    "Google Maps API key for web/mobile map rendering" \
-    "Get from: https://console.cloud.google.com/apis/credentials
-Enable: Maps SDK for Android, Maps SDK for iOS, Maps JavaScript API
-Restrict this key to allowed apps/referrers." \
+    "Existing Google Maps client key for the legacy config endpoint" \
+    "Keep the deployed client restrictions during rollout. See docs/GOOGLE_MAPS_SETUP.md." \
     "" \
     true
 
@@ -257,10 +255,10 @@ Restrict this key to allowed apps/referrers." \
 # ==============================================================================
 
 create_secret "google-places-api-key" \
-    "Google Places API key for backend parking candidate scans" \
+    "Hosted backend Google Places API key" \
     "Get from: https://console.cloud.google.com/apis/credentials
-Enable: Places API
-Restrict this key to backend/server IPs." \
+Enable: Places API (New) and Places API (legacy).
+Restrict this key to verified Cloud Run egress IPs. See docs/GOOGLE_MAPS_SETUP.md." \
     "" \
     true
 

@@ -38,7 +38,9 @@ secretManager.getSecret('secret-name')
 | `paymongo-secret-key` | `PAYMONGO_SECRET_KEY` | Payments service |
 | `paymongo-public-key` | `PAYMONGO_PUBLIC_KEY` | Payments service |
 | `paymongo-webhook-secret` | `PAYMONGO_WEBHOOK_SECRET` | Webhook verification |
-| `google-maps-api-key` | `MAPS_API_KEY` | Config controller → mobile app |
+| `google-maps-api-key` | `GOOGLE_MAPS_API_KEY` | Legacy Maps config endpoint |
+
+See [Google Maps setup](GOOGLE_MAPS_SETUP.md) for the platform-specific Maps keys, the hosted Places binding, and local and EAS sync.
 
 ---
 
@@ -106,7 +108,6 @@ GOOGLE_APPLICATION_CREDENTIALS=/path/to/parkpal-service-account-key.json
 # backend/.env
 USE_SECRET_MANAGER=false
 JWT_SECRET=local_dev_secret
-MAPS_API_KEY=AIzaSy...
 PAYMONGO_SECRET_KEY=sk_test_...
 PAYMONGO_PUBLIC_KEY=pk_test_...
 ```
@@ -129,19 +130,9 @@ const secrets = await secretManager.getSecrets(['jwt-secret', 'paymongo-secret-k
 
 ---
 
-## Mobile App: Fetching Google Maps Key
+## Maps client configuration
 
-The mobile app never has the Maps API key hardcoded. It fetches it from the backend:
-
-```typescript
-import mapsConfig from './services/mapsConfig';
-
-const apiKey = await mapsConfig.getApiKey(); // cached 24 hours
-await mapsConfig.refreshApiKey();           // force refresh
-await mapsConfig.clearCache();              // clear on logout
-```
-
-Backend endpoint: `GET /api/v1/config/maps-api-key` (requires auth)
+Expo injects the restricted Android and iOS keys through native build configuration. The authenticated legacy endpoint `GET /api/v1/config/maps-api-key` remains available during rollout. [Google Maps setup](GOOGLE_MAPS_SETUP.md)
 
 ---
 
