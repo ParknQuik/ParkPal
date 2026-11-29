@@ -1,8 +1,9 @@
 # Development seed infrastructure
 
 OpenTofu owns only `parkpal-474417` / `asia-southeast1`. Staging and production
-remain in the existing deployment workflow. No apply or resource bootstrap is
-part of implementing these files. The $20/month limit is a release gate, not a
+remain in the existing deployment workflow. Preview bootstrap may create only
+the state and authentication prerequisites; OpenTofu apply remains a separate
+reviewed operation. The $20/month limit is a release gate, not a
 cost guarantee: include SQL storage/backups/PITR, NAT/IP, requests, builds,
 buckets, egress and Upstash in a current projection. See the
 [seed runbook](../../docs/DEPLOYMENT.md#budget-alerts-and-scaling).
@@ -72,18 +73,23 @@ Grant the Cloud Run service agent required network access, and retain the normal
 Cloud Scheduler service-agent role for OIDC. APIs must be enabled by bootstrap if
 needed to create WIF/deployer identities. The module subsequently adopts them.
 
-Create `development-infrastructure` **before dispatch**, require reviewers,
-prevent self-review, restrict deployment branches to `dev`, and disable admin
-bypass where supported. The plan job fails if reviewer protection is missing or
-cannot be inspected. The apply identity's WIF condition must require this exact
-environment; YAML alone cannot create GitHub approval protections.
+Create `development-infrastructure` **before any apply dispatch**, require
+reviewers, prevent self-review, restrict deployment branches to `dev`, and
+disable admin bypass where supported. A preview with `apply=false` can run
+without this environment; its artifact is marked not applicable while seed
+secret versions are unprovisioned. An apply request fails if reviewer protection
+is missing or cannot be inspected. The apply identity's WIF condition must
+require this exact environment; YAML alone cannot create GitHub approval
+protections.
 
 Repository variables used by plan: `SEED_WORKLOAD_IDENTITY_PROVIDER`,
 `SEED_TOFU_PLAN_SERVICE_ACCOUNT`, `SEED_STATE_BUCKET`, `SEED_TOFU_INPUTS`.
 Protected environment variable: `SEED_TOFU_APPLY_SERVICE_ACCOUNT` (and the same
 state bucket/provider if overridden). `SEED_TOFU_INPUTS` is the JSON equivalent
-of `seed.tfvars.example`, **excluding image**. Use numbered existing versions,
-real bucket names, SQL name and observed prior revision traffic. Do not put
+of `seed.tfvars.example`, **excluding image**. Preview may use numbered,
+unprovisioned seed references for design review only; apply requires every
+referenced version to exist and be enabled. Use real bucket names, SQL name,
+and observed prior revision traffic. Do not put
 credentials in variables. The image workflow retains the existing `development`
 environment and image publisher identity, with registry push permissions only.
 

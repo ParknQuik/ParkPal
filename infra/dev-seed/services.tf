@@ -29,7 +29,7 @@ locals {
     USE_SECRET_MANAGER        = "false"
     KNOWLEDGE_ENABLED         = "false"
     ENABLE_IN_PROCESS_CRON    = "false"
-    PAYMONGO_MODE             = "live"
+    PAYMONGO_MODE             = "test"
     CLOUD_SQL_CONNECTION_NAME = google_sql_database_instance.seed.connection_name
     CLOUD_SQL_DATABASE_NAME   = google_sql_database.seed.name
   }

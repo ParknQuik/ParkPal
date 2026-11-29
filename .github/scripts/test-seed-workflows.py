@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -96,6 +97,36 @@ class DeploymentTests(unittest.TestCase):
         self.assertLess(names.index("Apply the reviewed saved plan"), names.index("Execute managed seed migration"))
         self.assertIn("tofu apply -input=false -lock-timeout=5m seed.tfplan",
                       apply["steps"][names.index("Apply the reviewed saved plan")]["run"])
+
+    def test_preview_skips_missing_apply_prerequisites(self):
+        protection = next(s for s in plan["steps"] if s.get("name") == "Verify apply environment protection")
+        self.assertEqual(protection["if"], "inputs.apply")
+        initialize = next(s for s in plan["steps"] if s.get("name") == "Initialize and validate")
+        script = initialize["run"]
+        self.assertIn('if [[ "$APPLY_REQUESTED" == true ]]; then', script)
+        self.assertEqual(script.count('gcloud secrets versions describe'), 2)
+        self.assertIn('[[ "$version" =~ ^[1-9][0-9]*$ ]]', script)
+        self.assertEqual(initialize["env"]["APPLY_REQUESTED"], "${{ inputs.apply }}")
+        save = next(s for s in plan["steps"] if s.get("name") == "Save plan and enforce seed boundaries")
+        self.assertIn("DESIGN-REVIEW PREVIEW ONLY: NOT APPLICABLE", save["run"])
+
+        # Run the actual pre-plan shell gate with an existing bucket but no seed secrets.
+        preplan = script.split('jq --arg image', 1)[0]
+        names = re.search(r'required_secrets=\(([^)]+)\)', preplan).group(1).split()
+        inputs = json.dumps({"secret_versions": {name: "1" for name in names}})
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory, "gcloud")
+            fake.write_text('#!/bin/sh\ncase "$1 $2 $3" in\n"storage buckets describe") exit 0;;\n"secrets versions describe") exit 1;;\n*) exit 99;;\nesac\n')
+            fake.chmod(0o755)
+            for requested, expected in (("false", 0), ("true", 1)):
+                result = subprocess.run(["bash", "-e", "-c", preplan], cwd=directory,
+                                        env=dict(os.environ, PATH=directory + ':' + os.environ['PATH'],
+                                                 WIF_PROVIDER='projects/1/locations/global/workloadIdentityPools/p/providers/p',
+                                                 PLAN_SERVICE_ACCOUNT='plan@example.test', STATE_BUCKET='state',
+                                                 SEED_INPUTS=inputs,
+                                                 IMAGE_DIGEST='gcr.io/parkpal-474417/parkpal-backend@sha256:' + 'a' * 64,
+                                                 APPLY_REQUESTED=requested), capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stderr.decode())
 
     def test_migration_outcome(self):
         step = next(s for s in apply["steps"] if s.get("name") == "Execute managed seed migration")

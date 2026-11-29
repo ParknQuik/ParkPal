@@ -80,10 +80,10 @@ jobs:
         with:
           tofu_version: 1.13.9
       - name: Verify apply environment protection
+        if: inputs.apply
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          APPLY_REQUESTED: ${{ inputs.apply }}
           RELEASE_EVIDENCE: ${{ inputs.release_evidence }}
         run: |
           gh api "repos/$REPOSITORY/environments/development-infrastructure" > "$RUNNER_TEMP/environment.json"
@@ -93,7 +93,7 @@ jobs:
           jq -e '.deployment_branch_policy.protected_branches == false and .deployment_branch_policy.custom_branch_policies == true' "$RUNNER_TEMP/environment.json" >/dev/null
           gh api "repos/$REPOSITORY/environments/development-infrastructure/deployment-branch-policies" > "$RUNNER_TEMP/branch-policies.json"
           jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "dev"' "$RUNNER_TEMP/branch-policies.json" >/dev/null
-          if [[ "$APPLY_REQUESTED" == true && ! "$RELEASE_EVIDENCE" =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]]; then
+          if [[ ! "$RELEASE_EVIDENCE" =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]]; then
             echo 'Apply requires an HTTPS release-evidence URL.' >&2
             exit 1
           fi
@@ -109,6 +109,7 @@ jobs:
           STATE_BUCKET: ${{ vars.SEED_STATE_BUCKET }}
           SEED_INPUTS: ${{ vars.SEED_TOFU_INPUTS }}
           IMAGE_DIGEST: ${{ inputs.image }}
+          APPLY_REQUESTED: ${{ inputs.apply }}
         run: |
           test -n "$WIF_PROVIDER" || { echo 'Missing SEED_WORKLOAD_IDENTITY_PROVIDER.' >&2; exit 1; }
           test -n "$PLAN_SERVICE_ACCOUNT" || { echo 'Missing SEED_TOFU_PLAN_SERVICE_ACCOUNT.' >&2; exit 1; }
@@ -120,16 +121,20 @@ jobs:
           for secret in "${required_secrets[@]}"; do
             version=$(jq -r --arg name "$secret" '.secret_versions[$name] // empty' <<<"$SEED_INPUTS")
             [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Missing numbered version for $secret." >&2; exit 1; }
-            state=$(gcloud secrets versions describe "$version" --secret="$secret" --project=parkpal-474417 --format='value(state)' 2>/dev/null) || { echo "Missing Secret Manager version metadata for $secret:$version." >&2; exit 1; }
-            [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
+            if [[ "$APPLY_REQUESTED" == true ]]; then
+              state=$(gcloud secrets versions describe "$version" --secret="$secret" --project=parkpal-474417 --format='value(state)' 2>/dev/null) || { echo "Missing Secret Manager version metadata for $secret:$version." >&2; exit 1; }
+              [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
+            fi
           done
           optional_secrets=$(jq -r '([if (.places_secret_version // "") != "" then "google-places-api-key" else empty end, if ((.oauth_client_ids.FACEBOOK_APP_ID // "") != "") then "parkpal-seed-facebook-app-secret" else empty end] | .[])' <<<"$SEED_INPUTS")
           while IFS= read -r secret; do
             [[ -n "$secret" ]] || continue
             if [[ "$secret" == google-places-api-key ]]; then version=$(jq -r '.places_secret_version' <<<"$SEED_INPUTS"); else version=$(jq -r --arg secret "$secret" '.secret_versions[$secret] // empty' <<<"$SEED_INPUTS"); fi
             [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Missing numbered version for $secret." >&2; exit 1; }
-            state=$(gcloud secrets versions describe "$version" --secret="$secret" --project=parkpal-474417 --format='value(state)' 2>/dev/null) || { echo "Missing Secret Manager version metadata for $secret:$version." >&2; exit 1; }
-            [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
+            if [[ "$APPLY_REQUESTED" == true ]]; then
+              state=$(gcloud secrets versions describe "$version" --secret="$secret" --project=parkpal-474417 --format='value(state)' 2>/dev/null) || { echo "Missing Secret Manager version metadata for $secret:$version." >&2; exit 1; }
+              [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
+            fi
           done <<<"$optional_secrets"
           jq --arg image "$IMAGE_DIGEST" '. + {image: $image}' <<<"$SEED_INPUTS" > seed.auto.tfvars.json
           tofu fmt -check
@@ -145,6 +150,11 @@ jobs:
           tofu show -json seed.tfplan > "$RUNNER_TEMP/seed-plan.json"
           python3 ../../.github/scripts/check-seed-plan.py "$RUNNER_TEMP/seed-plan.json"
           tofu show -no-color seed.tfplan > seed-plan.txt
+          if [[ '${{ inputs.apply }}' != true ]]; then
+            printf 'DESIGN-REVIEW PREVIEW ONLY: NOT APPLICABLE until real enabled sandbox secret versions exist.\n\n' | cat - seed-plan.txt > seed-plan.preview.txt
+            mv seed-plan.preview.txt seed-plan.txt
+            echo 'Design-review preview only: plan is not applicable until real enabled sandbox secret versions exist.' >> "$GITHUB_STEP_SUMMARY"
+          fi
           # Literal Markdown backticks, not shell command substitution.
           # shellcheck disable=SC2016
           printf 'Review the saved plan artifact for commit `%s`. Apply uses this exact plan.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

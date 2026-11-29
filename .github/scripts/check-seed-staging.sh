@@ -13,7 +13,16 @@ jq -e --slurpfile expected seed-staging.json --arg phase "$phase" '
     ((.spec.traffic | targets) == $pins and all(.spec.traffic[]; .latestRevision != true)))
 ' <<<"$service" >/dev/null || { echo 'API traffic or requested Scheduler state differs from staging expectations.' >&2; exit 1; }
 
-jobs=$(gcloud scheduler jobs list --location=asia-southeast1 --project=parkpal-474417 --format=json)
+scheduler_error=$(mktemp)
+trap 'rm -f "$scheduler_error"' EXIT
+if jobs=$(gcloud scheduler jobs list --location=asia-southeast1 --project=parkpal-474417 --format=json 2>"$scheduler_error"); then
+  :
+elif [[ "$phase" == before ]] && grep -Eq 'SERVICE_DISABLED|has not been used in project|is disabled' "$scheduler_error"; then
+  jobs='[]'
+else
+  cat "$scheduler_error" >&2
+  exit 1
+fi
 jq -e --arg phase "$phase" '
   ["parkpal-seed-booking","parkpal-seed-hourly","parkpal-seed-maintenance"] as $expected |
   map(.name |= split("/")[-1]) | map(select(.name | startswith("parkpal-seed-"))) |

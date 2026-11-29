@@ -16,7 +16,7 @@ JOBS = [{"name": "projects/test/locations/test/jobs/parkpal-seed-" + name, "stat
 
 
 class StagingTests(unittest.TestCase):
-    def check(self, phase='after', traffic=None, spec=None, jobs=None, expected=None):
+    def check(self, phase='after', traffic=None, spec=None, jobs=None, expected=None, scheduler_error=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'seed-staging.json').write_text(json.dumps(expected or {
@@ -30,10 +30,11 @@ class StagingTests(unittest.TestCase):
             }))
             (root / 'jobs.json').write_text(json.dumps(JOBS if jobs is None else jobs))
             fake = root / 'gcloud'
-            fake.write_text('#!/bin/sh\ncase "$1 $2" in\n"run services") cat service.json;;\n"scheduler jobs") cat jobs.json;;\n*) exit 99;;\nesac\n')
+            fake.write_text('#!/bin/sh\ncase "$1 $2" in\n"run services") cat service.json;;\n"scheduler jobs") if [ -n "$SCHEDULER_ERROR" ]; then echo "$SCHEDULER_ERROR" >&2; exit 1; fi; cat jobs.json;;\n*) exit 99;;\nesac\n')
             fake.chmod(0o755)
             return subprocess.run(['bash', str(GUARD), phase], cwd=root,
-                                  env=dict(os.environ, PATH=directory + ':' + os.environ['PATH']),
+                                  env=dict(os.environ, PATH=directory + ':' + os.environ['PATH'],
+                                           SCHEDULER_ERROR=scheduler_error or ''),
                                   capture_output=True).returncode
 
     def test_matching_before_and_after(self):
@@ -60,6 +61,12 @@ class StagingTests(unittest.TestCase):
         self.assertEqual(self.check('before', jobs=[]), 0)
         self.assertNotEqual(self.check(jobs=[]), 0)
         self.assertNotEqual(self.check(jobs=JOBS[:2]), 0)
+
+    def test_disabled_scheduler_only_allowed_before_apply(self):
+        error = 'SERVICE_DISABLED: Cloud Scheduler API has not been used in project'
+        self.assertEqual(self.check('before', scheduler_error=error), 0)
+        self.assertNotEqual(self.check('after', scheduler_error=error), 0)
+        self.assertNotEqual(self.check('before', scheduler_error='PERMISSION_DENIED'), 0)
 
     def test_enabled_and_unexpected_jobs(self):
         for phase in ('before', 'after'):
