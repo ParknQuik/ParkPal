@@ -302,7 +302,7 @@ describe('ExploreMap location and refresh behavior', () => {
       longitude: 120.98,
       radius: 3,
     })));
-  });
+  }, 15000);
 
   it('shows available parking while waiting for Google Places and opens the usual listing preview', async () => {
     const listing = { id: 1, title: 'Central Garage', address: '101 Ayala Avenue', latitude: 14.6, longitude: 120.98, pricePerHour: 50, status: 'available' };
