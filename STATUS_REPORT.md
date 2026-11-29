@@ -1,9 +1,9 @@
 # ParkPal Project Status Report
 
-**Last Updated:** November 2, 2026 (repository reconciliation; no fresh CI, deployment, or open-PR checks performed)
-**Current Checkout:** detached at `f424c24` (`docs: update status report after dev merge`)
-**Documented `dev` Baseline:** `d07a6d1` (PR #185)
-**Production Readiness:** 95/100 (PR #153 and PR #155-#157 landed, PR #160 recorded a clean startup smoke test, PR #161 stabilized web Vitest timeouts, PR #163 stabilized auth form runtime tests, PR #165 added the Home account-standing banner, PR #171 surfaced mobile signup validation errors, PR #173 added the knowledge hit-rate scanner, PR #175 refreshed compact status mirrors, PR #177 added retrieval-miss routing coverage, PR #179 stabilized mobile Google Sign-In, PR #181 integrated native Apple/Facebook auth plus map stability, and PR #184 moved CI, practical STE documentation, and Explore Map refresh/recenter fixes to `dev` with passing GitHub checks. Remaining confidence gaps are future deployment health validation, native dev-build smoke evidence, and beta distribution gates)
+**Last Updated:** November 29, 2026 (PR #220 merge, CI, and two seed-preview setup failures)
+**Current Checkout:** `docs/status-after-pr-220-preview`, based on `dev` at `51d7915` (PR #220 squash merge)
+**Documented `dev` Baseline:** `51d7915` (PR #220)
+**Production Readiness:** 95/100 (historical score, not reassessed for PR #220; the seed preview and deployment/beta evidence gates remain open)
 **Phase:** Phase 6A: Mobile Analytics Integration — complete. Explore Page Revamp — all 5 phases complete. Dark/Light Mode — ALL PHASES COMPLETE (27 screens + 28 components migrated to useTheme()). Penalty System — IMPLEMENTED (late return penalties, rule violation warnings, points integration)
 
 ---
@@ -12,6 +12,7 @@
 
 | Date | Updated By | Changes Made | Production Readiness |
  |------|------------|--------------|---------------------|
+| November 29, 2026 | Codex | Verified PR #220 squash-merged into `dev` at `51d7915`; 12 GitHub checks passed at head `d139a7c` with no failures. `apply=false` preview run `46210910017` failed on missing state-bucket `storage.buckets.get`; a bucket-specific read grant fixed that gate. Authorized retry `46211414426` passed initialization but OpenTofu received 403 because Cloud Resource Manager API was disabled; the API was enabled afterward. Neither run uploaded a plan artifact or performed apply, migration, or traffic promotion. | 95/100 (historical score; not reassessed) |
 | November 2, 2026 | Codex | Reconciled repository references: documented `dev` baseline is `d07a6d1` (PR #185); this checkout is detached at `f424c24`. Existing validation, deployment, and open-PR evidence remains dated historical evidence; no fresh checks were performed. | 95/100 (historical score; not reassessed) |
 | August 23, 2026 | Codex | Verified PR #184 merged into `dev` at `bb501c6`, bringing backend deploy CI failure behavior, practical STE documentation cleanup, the RAG dev handover, and Explore Map refresh/recenter stabilization into the development baseline. GitHub backend, web, mobile, security, code quality, PR validation, PR-size, branch, and mobile environment checks passed after the PR title was corrected and the PR was reopened for fresh validation. Local validation before merge passed for `git diff --check`, Markdown fence balance, practical STE vague-word scan, focused Explore Map Jest 5/5, and mobile TypeScript. Local `dev` was backed up as `backup/dev-before-sync-20260802` before syncing to `origin/dev` | 95/100 |
 | July 19, 2026 | Codex | Verified PR #181 merged into `dev` at `6ebe61e`, integrating native Apple/Facebook auth with the existing Google auth contract, preserving tracked EAS/native map configuration, relaxing backend read-rate limits while keeping stricter auth/write limits, deduplicating Explore Map refreshes, and fixing GPS recenter after route focus. GitHub Mobile Environment Check plus backend, web, mobile, security, code quality, PR validation, PR-size, and branch checks passed. Local validation before merge passed for mobile `npm ci`, `env:check`, TypeScript, mobile Jest 104/104, Prisma validate, Expo config, backend syntax checks, `git diff --check`, and focused backend auth/googleAuth/marketplace/parkingCandidates/rateLimit Jest 110/110 after applying the social-auth migration to local dev and test databases | 95/100 |
@@ -115,10 +116,12 @@ This is the **primary project status log**. Keep historical sections labeled cle
 
 This is a **living document** that tracks ParkPal's actual state based on deployment data and test results. It gets updated with every significant progress milestone.
 
-### Current Reconciliation (repository evidence checked November 2, 2026)
+### Current Reconciliation (repository and PR evidence checked November 29, 2026)
 
-- **Repository references:** The documented `dev` baseline is `d07a6d1` (PR #185). This documentation checkout is detached at `f424c24`, whose commit message is `docs: update status report after dev merge`. These are separate references; the detached checkout is not represented as current `dev`.
-- **Freshness boundary:** This reconciliation used local repository metadata only. CI results, deployment health, GitHub open-PR state, and current service status were not checked on November 2, 2026. Claims below and elsewhere that refer to those checks remain historical as of their stated dates.
+- **Repository and PR:** Local `dev` and `origin/dev` are at squash commit `51d7915`, and GitHub reports PR #220 merged. No open PRs against `dev` were returned by GitHub on November 29.
+- **Validation:** At PR #220 head `d139a7c`, all 12 GitHub checks passed; the seed plan and apply jobs were skipped for the PR event. Local actionlint, shell syntax, OpenTofu format/validate, five offline infrastructure tests, nine plan-checker tests, 12 workflow tests, seven staging tests, and `git diff --check` passed before merge. These are workflow and design-preview checks, not live seed deployment evidence.
+- **Seed preview boundary:** A private versioned Singapore state bucket, restricted GitHub WIF provider, separate image publisher and planning accounts, and non-secret GitHub variables exist. The plan inputs pin API revision `parkpal-backend-dev-00046-gfh` at 100%, leave Scheduler paused and Places unbound, and reference 13 numbered but unprovisioned seed secrets. Automatic approval review rejected project-wide Viewer access for the planner; resource-specific read grants were used instead. First `apply=false` run `46210910017` built an immutable image but failed because the planner lacked state-bucket `storage.buckets.get`; a bucket-specific grant followed. The authorized second run `46211414426` passed initialization but OpenTofu received 403 while reading imported project services because Cloud Resource Manager API was disabled; that API was enabled afterward. Neither run uploaded a plan artifact. Apply and migration were skipped, and live API traffic remained on `parkpal-backend-dev-00046-gfh` at 100% after the second failure. A successful preview and any further planning permissions remain unverified.
+- **Freshness boundary:** The historical status snapshot and older test/deployment claims below retain their stated evidence dates. Current backend/web readiness, native dev-build behavior, and beta gates were not revalidated by this merge.
 
 **Status Snapshot (evidence through August 23, 2026):**
 - **Production readiness:** 95/100 after PR #153 reduced agent startup overhead, PR #155 added renter behavior status/account-standing UX, PR #156 shipped shared mobile list states plus dark-mode cleanup, PR #157 added Google parking candidate discovery scans, PR #160 recorded a clean startup smoke test, PR #161 stabilized web Vitest timeouts, PR #163 stabilized web auth form runtime tests, PR #165 added the Home account-standing banner, PR #171 surfaced mobile signup validation errors, PR #173 added the knowledge hit-rate scanner, PR #175 refreshed compact status mirrors, PR #177 added retrieval-miss routing coverage, PR #179 stabilized native mobile Google Sign-In, PR #181 integrated native Apple/Facebook auth plus map stability, and PR #184 moved CI, practical STE documentation, and Explore Map refresh/recenter fixes to `dev`. Future deployment health validation, native dev-build smoke evidence, and beta distribution gates are still needed before beta/deployment readiness claims are raised.
@@ -416,6 +419,7 @@ This is a **living document** that tracks ParkPal's actual state based on deploy
 
 **Testing:**
 1. **Local test evidence refreshed**
+   - For PR #220 at head `d139a7c` on November 29, 12 GitHub checks passed with no failures, including backend, web, mobile, Playwright, workflow, and seed validation. The seed plan/apply jobs were skipped on the PR event. Local seed-focused validation passed: actionlint, shell syntax, OpenTofu format/validate, five offline infrastructure tests, nine plan-checker tests, 12 workflow tests, seven staging tests, and `git diff --check`.
    - GitHub backend, web, mobile, security, code quality, PR validation, PR-size, branch, and mobile env checks passed for PR #184 on August 23, 2026.
    - Local PR #184 validation passed before merge for `git diff --check`, Markdown fence balance across 53 changed Markdown files, practical STE vague-word scan, focused Explore Map Jest 5/5, and mobile TypeScript.
    - GitHub Mobile Environment Check plus backend, web, mobile, security, code quality, PR validation, PR-size, and branch checks passed for PR #181 on July 19, 2026.
@@ -456,6 +460,7 @@ This is a **living document** that tracks ParkPal's actual state based on deploy
    - Re-verify transactional email delivery before production launch.
 
 **Infrastructure:**
+- Development seed design preview is pending: after the state-bucket permission was fixed, authorized retry `46211414426` reached OpenTofu but failed because Cloud Resource Manager API was disabled. That API was enabled afterward; no saved plan artifact exists and the 13 seed secret references remain unprovisioned.
 - Redis remains deferred for cost optimization; no Redis provisioning is part of the current stabilization work.
 - Secret Manager and email are documented as operational.
 - Backend and web are deployed through Cloud Run.
@@ -467,10 +472,11 @@ This is a **living document** that tracks ParkPal's actual state based on deploy
 
 ## Open Pull Requests
 
-**Open Against `dev` (last checked August 23, 2026):**
-- None were reported by `gh pr list --base dev --state open` on that date. Current open-PR state is unverified.
+**Open Against `dev` (checked November 29, 2026):**
+- None returned by `gh pr list --base dev --state open`.
 
 **Recently Merged:**
+- #220: Align guarded workflows and performance checks; unblock seed design-preview planning gates
 - #184: Move CI, practical STE docs, and Explore Map fixes to `dev`
 - #181: Integrate native auth and map stability
 - #179: Stabilize mobile Google Sign-In
@@ -534,6 +540,8 @@ This is a **living document** that tracks ParkPal's actual state based on deploy
 ---
 
 ## Critical Blockers
+
+**Development seed preview:** Two `apply=false` runs failed before artifact upload. The first lacked state-bucket `storage.buckets.get`; the second reached OpenTofu but its imported service reads received 403 while Cloud Resource Manager API was disabled. The bucket-specific grant and API enablement followed their respective failures; no further run has tested the API change or produced an artifact. Project-wide Viewer was rejected by automatic approval review. Do not treat unprovisioned secret references as deployable or dispatch `apply=true`.
 
 ### P0 - CRITICAL (Must Fix Immediately)
 
@@ -1149,12 +1157,13 @@ The following March plan is retained for history only. Current status is documen
 
 ## Next Steps
 
-### Next Evidence Gates (priorities recorded August 23, 2026; still unverified)
+### Next Evidence Gates (updated November 29, 2026)
 
-1. Rebuild and install a fresh native development client before validating Apple/Facebook auth, Google Sign-In, Google Maps tiles, and native map key behavior. Metro-only reloads are not enough for these native config changes.
-2. Run a physical-device smoke pass for Explore Map: map tiles, marker loading, startup location, GPS recenter after route/listing focus, manual refresh cooldown, and backend read-rate behavior under repeated refreshes.
-3. Recheck deployment/beta health evidence next: backend Cloud Run `/health`, web Cloud Run health, API docs availability, and required beta env/secrets for Google Maps, Google Sign-In, Facebook, Apple, payments, and email.
-4. Keep `docs/BETA_READINESS_CHECKLIST.md` as the future beta/deployment gate before GCP deployment validation or app-store submission work resumes.
+1. Review the two failed `apply=false` preview runs (`46210910017`, `46211414426`). The state-bucket permission and Cloud Resource Manager API were corrected after their respective failures; any further dispatch needs a separate decision. Before a new preview, recheck live API traffic and planner read access. If a saved plan is produced, inspect it within one day for traffic, replacement/deletion, imports, settings, and paused Scheduler jobs. Keep `apply=true` blocked.
+2. Rebuild and install a fresh native development client before validating Apple/Facebook auth, Google Sign-In, Google Maps tiles, and native map key behavior. Metro-only reloads are not enough for these native config changes.
+3. Run a physical-device smoke pass for Explore Map: map tiles, marker loading, startup location, GPS recenter after route/listing focus, manual refresh cooldown, and backend read-rate behavior under repeated refreshes.
+4. Recheck deployment/beta health evidence next: backend Cloud Run `/health`, web Cloud Run health, API docs availability, and required beta env/secrets for Google Maps, Google Sign-In, Facebook, Apple, payments, and email.
+5. Keep `docs/BETA_READINESS_CHECKLIST.md` as the future beta/deployment gate before GCP deployment validation or app-store submission work resumes.
 
 ### This Week
 
