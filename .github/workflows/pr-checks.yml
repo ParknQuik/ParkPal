@@ -126,6 +126,8 @@ jobs:
           KNOWLEDGE_DATABASE_URL: postgresql://parkpal:testpassword@localhost:5433/parknquik_knowledge_test
           REDIS_URL: redis://localhost:6379
           GCS_BUCKET_NAME: parkpal-test-photos
+          GOOGLE_MAPS_API_KEY: parkpal-test-maps-key
+          GOOGLE_CLIENT_ID: parkpal-test-google-client-id
           JWT_SECRET: test-secret-key-for-pr-checks
           QR_SECRET: test-qr-secret-for-pr-checks-only-64-character-hex-string-value
           NODE_ENV: test
