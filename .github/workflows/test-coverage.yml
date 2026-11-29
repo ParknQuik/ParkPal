@@ -92,6 +92,7 @@ jobs:
           DATABASE_URL: postgresql://parkpal:testpassword@localhost:5432/parkpal_test
           KNOWLEDGE_DATABASE_URL: postgresql://parkpal:testpassword@localhost:5433/parknquik_knowledge_test
           REDIS_URL: redis://localhost:6379
+          GCS_BUCKET_NAME: parkpal-test-photos
           JWT_SECRET: test-secret-key
           QR_SECRET: test-qr-secret-for-coverage-tests-only-64-character-hex-string
           NODE_ENV: test
