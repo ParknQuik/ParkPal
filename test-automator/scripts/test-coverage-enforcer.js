@@ -264,7 +264,7 @@ function main() {
     }
 
     // Run tests with coverage
-    const testsPassedconst = runTestsWithCoverage(project.dir, project.name);
+    const testsPassedconst = process.argv.includes('--check-only') || runTestsWithCoverage(project.dir, project.name);
 
     if (!testsPassedconst) {
       allPassed = false;
@@ -291,7 +291,7 @@ function main() {
       }
 
       // Update baseline if coverage improved or this is the first run
-      if (result.passed && (trend.improved || trend.new)) {
+      if (!process.argv.includes('--check-only') && result.passed && (trend.improved || trend.new)) {
         updateCoverageBaseline(coverage, project.name);
       }
     }
@@ -328,4 +328,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { checkCoverage, parseCoverageSummary };
+module.exports = { checkCoverage, parseCoverageSummary, MINIMUM_COVERAGE };

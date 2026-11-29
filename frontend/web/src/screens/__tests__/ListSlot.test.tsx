@@ -5,6 +5,10 @@ import ListSlot from '../ListSlot';
 import api from '../../api';
 import { loadGoogleMaps } from '../../utils/googleMaps';
 
+vi.mock('../../contexts/AuthContext', () => ({
+	useAuth: () => ({ user: { id: 1, role: 'host' }, updateUser: vi.fn() }),
+}));
+
 vi.mock('../../api', () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
 vi.mock('../../utils/googleMaps', () => ({ loadGoogleMaps: vi.fn() }));
 

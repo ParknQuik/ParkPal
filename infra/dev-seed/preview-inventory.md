@@ -13,3 +13,11 @@ Use a dedicated versioned Singapore state bucket named parkpal-474417-dev-seed-s
 The isolated infra revision is based on 3146fb53. Its backend has no worker.js. Review worker.js, scheduledTasks and scheduledTaskRunner, their dependencies and Prisma schema/migration, Dockerfile.production, app-only migration handling, Cloud SQL configuration and API/worker health behavior before publishing an image. A published image digest and live plan are pending.
 
 Production provisioning requires a verified Singapore cost projection including managed SQL, backups, PITR, NAT, storage, requests, egress, build/image storage and Upstash. Hosted egress, PayMongo sandbox, restore and alert delivery still require evidence.
+
+## Preview bootstrap, 29 November 2026
+
+Created `parkpal-474417-dev-seed-state` in `asia-southeast1` with uniform access, public access prevention, and versioning. Created WIF pool `parkpal-seed-preview` and OIDC provider `github-dev`, constrained to repository ID `1069696659`, owner ID `236130475`, `refs/heads/dev`, and separate `development` environment publisher versus branch planner subjects. Created `parkpal-seed-image-publisher` and `parkpal-seed-tofu-plan`. The publisher has writer access on the existing `us/gcr.io` Artifact Registry repository; the planner has object access on the state bucket and service-level Viewer on `parkpal-backend-dev`. No apply account or reviewer environment was created.
+
+Set five non-secret GitHub Actions repository variables for WIF, the two accounts, state bucket, and seed inputs. Inputs pin `parkpal-backend-dev-00046-gfh` at 100%, leave worker traffic empty and schedules paused, omit Places, and carry thirteen numbered but unprovisioned seed secret references. The preview artifact must therefore be treated as not applicable. Immediately recheck traffic before dispatch.
+
+The planner's remaining read permissions are unresolved. Automatic approval review rejected project-wide `roles/viewer` because it exposes unrelated project resources; scope any additional read grants to the resources and metadata needed by this plan before dispatch.

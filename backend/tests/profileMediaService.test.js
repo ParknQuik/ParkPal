@@ -57,7 +57,7 @@ describe('processProfileImage', () => {
 
   it('processes valid JPEG data and only then cleans up older originals', async () => {
     await expect(processProfileImage('profiles/7/original_current.jpg', 7))
-      .resolves.toBe('https://storage.googleapis.com/parkpal-dev-photos/profiles/7/profile_200x200.jpg');
+      .resolves.toBe(`https://storage.googleapis.com/${process.env.GCS_BUCKET_NAME}/profiles/7/profile_200x200.jpg`);
 
     expect(mockState.events).toEqual([
       'save',

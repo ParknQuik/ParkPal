@@ -19,6 +19,15 @@ on:
           - development
           - staging
           - production
+      apply:
+        description: 'Apply the reviewed development plan and run its migration job'
+        required: false
+        type: boolean
+        default: false
+      release_evidence:
+        description: 'Required for development apply: approved release evidence URL'
+        required: false
+        type: string
 
 env:
   PROJECT_ID: parkpal-474417
@@ -31,6 +40,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.environment == 'development' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      image: ${{ steps.image.outputs.image }}
     environment: development
     concurrency:
       group: parkpal-seed-backend
@@ -40,6 +51,13 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      - name: Validate development image publisher configuration
+        env:
+          WIF_PROVIDER: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
+          IMAGE_SERVICE_ACCOUNT: ${{ vars.SEED_DEPLOYER_SERVICE_ACCOUNT }}
+        run: |
+          [[ "$WIF_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+$ ]] || { echo 'Missing or invalid SEED_WORKLOAD_IDENTITY_PROVIDER.' >&2; exit 1; }
+          [[ "$IMAGE_SERVICE_ACCOUNT" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.iam\.gserviceaccount\.com$ ]] || { echo 'Missing or invalid SEED_DEPLOYER_SERVICE_ACCOUNT.' >&2; exit 1; }
       - name: Authenticate the seed deployer
         id: seed-auth
         uses: google-github-actions/auth@v2
@@ -56,6 +74,20 @@ jobs:
         env:
           CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.seed-auth.outputs.access_token }}
         run: bash .github/scripts/deploy-seed-backend.sh
+
+  seed-infrastructure:
+    name: Plan and optionally apply development seed infrastructure
+    needs: stage-seed
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'development' && github.ref == 'refs/heads/dev'
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    uses: ./.github/workflows/seed-infrastructure.yml
+    with:
+      image: ${{ needs.stage-seed.outputs.image }}
+      apply: ${{ inputs.apply }}
+      release_evidence: ${{ inputs.release_evidence }}
 
   deploy:
     name: Deploy to Cloud Run
@@ -88,29 +120,35 @@ jobs:
           fi
 
           if [ "$TARGET_ENV" == "production" ]; then
-            echo "ENVIRONMENT=production" >> $GITHUB_OUTPUT
-            echo "SERVICE_SUFFIX=prod" >> $GITHUB_OUTPUT
-            echo "GCS_BUCKET_NAME=parkpal-prod-photos" >> $GITHUB_OUTPUT
-            echo "MIN_INSTANCES=1" >> $GITHUB_OUTPUT
-            echo "MAX_INSTANCES=100" >> $GITHUB_OUTPUT
-            echo "MEMORY=1Gi" >> $GITHUB_OUTPUT
-            echo "CPU=2" >> $GITHUB_OUTPUT
+            {
+              echo "ENVIRONMENT=production"
+              echo "SERVICE_SUFFIX=prod"
+              echo "GCS_BUCKET_NAME=parkpal-prod-photos"
+              echo "MIN_INSTANCES=1"
+              echo "MAX_INSTANCES=100"
+              echo "MEMORY=1Gi"
+              echo "CPU=2"
+            } >> "$GITHUB_OUTPUT"
           elif [ "$TARGET_ENV" == "staging" ]; then
-            echo "ENVIRONMENT=staging" >> $GITHUB_OUTPUT
-            echo "SERVICE_SUFFIX=staging" >> $GITHUB_OUTPUT
-            echo "GCS_BUCKET_NAME=parkpal-dev-photos" >> $GITHUB_OUTPUT
-            echo "MIN_INSTANCES=0" >> $GITHUB_OUTPUT
-            echo "MAX_INSTANCES=10" >> $GITHUB_OUTPUT
-            echo "MEMORY=512Mi" >> $GITHUB_OUTPUT
-            echo "CPU=1" >> $GITHUB_OUTPUT
+            {
+              echo "ENVIRONMENT=staging"
+              echo "SERVICE_SUFFIX=staging"
+              echo "GCS_BUCKET_NAME=parkpal-dev-photos"
+              echo "MIN_INSTANCES=0"
+              echo "MAX_INSTANCES=10"
+              echo "MEMORY=512Mi"
+              echo "CPU=1"
+            } >> "$GITHUB_OUTPUT"
           else
-            echo "ENVIRONMENT=development" >> $GITHUB_OUTPUT
-            echo "SERVICE_SUFFIX=dev" >> $GITHUB_OUTPUT
-            echo "GCS_BUCKET_NAME=parkpal-dev-photos" >> $GITHUB_OUTPUT
-            echo "MIN_INSTANCES=0" >> $GITHUB_OUTPUT
-            echo "MAX_INSTANCES=1" >> $GITHUB_OUTPUT
-            echo "MEMORY=512Mi" >> $GITHUB_OUTPUT
-            echo "CPU=1" >> $GITHUB_OUTPUT
+            {
+              echo "ENVIRONMENT=development"
+              echo "SERVICE_SUFFIX=dev"
+              echo "GCS_BUCKET_NAME=parkpal-dev-photos"
+              echo "MIN_INSTANCES=0"
+              echo "MAX_INSTANCES=1"
+              echo "MEMORY=512Mi"
+              echo "CPU=1"
+            } >> "$GITHUB_OUTPUT"
           fi
 
       - name: Authenticate to Google Cloud
@@ -148,10 +186,18 @@ jobs:
           docker push gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
           docker push gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ steps.env-vars.outputs.ENVIRONMENT }}-latest
 
+      - name: Resolve immutable image digest
+        id: image
+        run: |
+          image="gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}"
+          digest=$(gcloud container images describe "$image:${{ github.sha }}" --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid backend image digest' >&2; exit 1; }
+          echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
+
       - name: Run database migrations
         run: |
           gcloud run jobs create ${{ env.SERVICE_NAME }}-migrate-${{ steps.env-vars.outputs.SERVICE_SUFFIX }}-${{ github.run_number }} \
-            --image gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }} \
+            --image ${{ steps.image.outputs.image }} \
             --region ${{ env.REGION }} \
             --set-secrets DATABASE_URL=DATABASE_URL:latest \
             --set-cloudsql-instances ${{ env.PROJECT_ID }}:${{ env.REGION }}:parkpal-db \
@@ -180,7 +226,7 @@ jobs:
             SECRET_BINDINGS="$SECRET_BINDINGS,FACEBOOK_APP_SECRET=$FACEBOOK_APP_SECRET_NAME:latest"
           fi
           gcloud run deploy ${{ env.SERVICE_NAME }}-${{ steps.env-vars.outputs.SERVICE_SUFFIX }} \
-            --image gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }} \
+            --image ${{ steps.image.outputs.image }} \
             --region ${{ env.REGION }} \
             --platform managed \
             --allow-unauthenticated \
@@ -206,12 +252,14 @@ jobs:
             --region ${{ env.REGION }} \
             --project ${{ env.PROJECT_ID }} \
             --format='value(status.url)')
-          echo "SERVICE_URL=$SERVICE_URL" >> $GITHUB_OUTPUT
-          echo "### 🚀 Deployment Successful!" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Environment:** ${{ steps.env-vars.outputs.ENVIRONMENT }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Service URL:** $SERVICE_URL" >> $GITHUB_STEP_SUMMARY
-          echo "**Image:** gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
+          echo "SERVICE_URL=$SERVICE_URL" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 🚀 Deployment Successful!"
+            echo ""
+            echo "**Environment:** ${{ steps.env-vars.outputs.ENVIRONMENT }}"
+            echo "**Service URL:** $SERVICE_URL"
+            echo "**Image:** ${{ steps.image.outputs.image }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Health check
         run: |
@@ -225,10 +273,10 @@ jobs:
 
           if [ "$RESPONSE" == "200" ]; then
             echo "✅ Health check passed!"
-            echo "**Health Check:** ✅ Passed (HTTP 200)" >> $GITHUB_STEP_SUMMARY
+            echo "**Health Check:** ✅ Passed (HTTP 200)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "⚠️ Health check returned: $RESPONSE"
-            echo "**Health Check:** ⚠️ Warning (HTTP $RESPONSE)" >> $GITHUB_STEP_SUMMARY
+            echo "**Health Check:** ⚠️ Warning (HTTP $RESPONSE)" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 

@@ -67,7 +67,11 @@ const popularCoordinates: Record<string, [number, number]> = {
 const Search: React.FC = () => {
 	const navigate = useNavigate();
 	const locationWidgetRef = useRef<HTMLDivElement>(null);
-	const autocompleteRef = useRef<{ value: string } | null>(null);
+	const locationInputRef = useRef<HTMLInputElement>(null);
+	const autocompleteRef = useRef<(HTMLElement & { value: string }) | null>(null);
+	const focusPlacesOnReadyRef = useRef(false);
+	const [loadPlaces, setLoadPlaces] = useState(false);
+	const [placesReady, setPlacesReady] = useState(false);
 	const [searchParams, setSearchParams] = useState<SearchParams>({
 		location: '',
 		latitude: null,
@@ -79,6 +83,7 @@ const Search: React.FC = () => {
 	// Cache bust: Force rebuild to include Browse Map button - 2026-03-14
 
 	useEffect(() => {
+		if (!loadPlaces) return;
 		let active = true;
 		let widget: (HTMLElement & { place?: unknown; value: string }) | undefined;
 		const handleInput = (event: Event) => {
@@ -113,10 +118,13 @@ const Search: React.FC = () => {
 				if (!active || !locationWidgetRef.current) return;
 				const places = maps.maps.places as typeof maps.maps.places & { PlaceAutocompleteElement: new (options: { includedRegionCodes: string[] }) => HTMLElement & { value: string } };
 				widget = new places.PlaceAutocompleteElement({ includedRegionCodes: ['ph'] });
+				focusPlacesOnReadyRef.current = document.activeElement === locationInputRef.current;
+				widget.value = locationInputRef.current?.value || '';
 				autocompleteRef.current = widget;
 				widget.addEventListener('input', handleInput);
 				widget.addEventListener('gmp-select', handleSelect);
 				locationWidgetRef.current.replaceChildren(widget);
+				setPlacesReady(true);
 			})
 			.catch((error: Error) => { if (active) setMapsError(error.message); });
 		return () => {
@@ -126,7 +134,14 @@ const Search: React.FC = () => {
 			widget?.remove();
 			autocompleteRef.current = null;
 		};
-	}, []);
+	}, [loadPlaces]);
+
+	useEffect(() => {
+		if (!placesReady || !focusPlacesOnReadyRef.current) return;
+		focusPlacesOnReadyRef.current = false;
+		const widget = autocompleteRef.current;
+		(widget?.shadowRoot?.querySelector('input') || widget)?.focus();
+	}, [placesReady]);
 
 	const handleSearch = () => {
 		if (searchParams.latitude === null || searchParams.longitude === null || !hasValidCoordinates(searchParams.latitude, searchParams.longitude)) {
@@ -173,7 +188,7 @@ const Search: React.FC = () => {
 							<Box sx={{ position: 'relative', alignSelf: 'flex-end', width: 54, height: 54, borderRadius: '50% 50% 50% 8px', transform: 'rotate(-45deg)', bgcolor: 'primary.main', color: 'primary.contrastText', display: 'grid', placeItems: 'center', boxShadow: '0 10px 24px rgba(23,107,91,.28)' }}><LocationIcon sx={{ transform: 'rotate(45deg)' }} /></Box>
 						<Box sx={{ position: 'relative' }}>
 							<Typography variant="overline" sx={{ color: 'primary.main', fontWeight: 800 }}>MADE FOR THE CITY</Typography>
-							<Typography variant="h6">A real space, ready when you are.</Typography>
+							<Typography variant="h6" component="h2">A real space, ready when you are.</Typography>
 							<Typography variant="body2" color="text.secondary">Compare price, access, and amenities before you book.</Typography>
 						</Box>
 					</Paper>
@@ -184,8 +199,9 @@ const Search: React.FC = () => {
 					<Grid container spacing={3}>
 						{/* Location */}
 						<Grid item xs={12} md={6}>
-							<Typography component="label" htmlFor="search-location" variant="body2" sx={{ display: 'block', mb: 1, fontWeight: 500 }}>Where do you need parking?</Typography>
-							<Box ref={locationWidgetRef} aria-label="Where do you need parking?" sx={{ minHeight: 56, '& gmp-place-autocomplete': { width: '100%', colorScheme: (theme) => theme.palette.mode, backgroundColor: 'background.paper', color: 'text.primary', border: '1px solid', borderColor: 'divider', borderRadius: 2 } }} />
+							<Typography component="label" htmlFor={placesReady ? undefined : 'search-location'} variant="body2" sx={{ display: 'block', mb: 1, fontWeight: 500 }}>Where do you need parking?</Typography>
+							{!placesReady && <TextField id="search-location" inputRef={locationInputRef} value={searchParams.location} onFocus={() => setLoadPlaces(true)} onChange={(event) => setSearchParams((previous) => ({ ...previous, location: event.target.value, latitude: null, longitude: null }))} placeholder="Search a place" fullWidth />}
+							<Box ref={locationWidgetRef} aria-label="Where do you need parking?" sx={{ display: placesReady ? 'block' : 'none', minHeight: 56, '& gmp-place-autocomplete': { width: '100%', colorScheme: (theme) => theme.palette.mode, backgroundColor: 'background.paper', color: 'text.primary', border: '1px solid', borderColor: 'divider', borderRadius: 2 } }} />
 							{mapsError && <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>{mapsError} Choose a popular location below to continue.</Typography>}
 						</Grid>
 
@@ -275,7 +291,7 @@ const Search: React.FC = () => {
 
 				{/* Popular Locations */}
 				<Box sx={{ mb: { xs: 5, md: 7 } }}>
-					<Typography variant="h5" gutterBottom fontWeight="bold">
+					<Typography variant="h5" component="h2" gutterBottom fontWeight="bold">
 						Popular places to park
 					</Typography>
 					<Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 2 }}>
@@ -294,7 +310,7 @@ const Search: React.FC = () => {
 
 				{/* How it Works */}
 				<Box>
-					<Typography variant="h5" gutterBottom fontWeight="bold" sx={{ mb: 3 }}>
+					<Typography variant="h5" component="h2" gutterBottom fontWeight="bold" sx={{ mb: 3 }}>
 						How It Works
 					</Typography>
 					<Grid container spacing={3}>
@@ -302,7 +318,7 @@ const Search: React.FC = () => {
 							<Card>
 								<CardContent sx={{ textAlign: 'center', py: 4 }}>
 									<SearchIcon sx={{ fontSize: 60, color: 'primary.main', mb: 2 }} />
-									<Typography variant="h6" gutterBottom fontWeight="bold">
+									<Typography variant="h6" component="h3" gutterBottom fontWeight="bold">
 										1. Search
 									</Typography>
 									<Typography color="text.secondary">
@@ -315,7 +331,7 @@ const Search: React.FC = () => {
 							<Card>
 								<CardContent sx={{ textAlign: 'center', py: 4 }}>
 									<LocationIcon sx={{ fontSize: 60, color: 'primary.main', mb: 2 }} />
-									<Typography variant="h6" gutterBottom fontWeight="bold">
+									<Typography variant="h6" component="h3" gutterBottom fontWeight="bold">
 										2. Choose
 									</Typography>
 									<Typography color="text.secondary">
@@ -328,7 +344,7 @@ const Search: React.FC = () => {
 							<Card>
 								<CardContent sx={{ textAlign: 'center', py: 4 }}>
 									<CalendarIcon sx={{ fontSize: 60, color: 'primary.main', mb: 2 }} />
-									<Typography variant="h6" gutterBottom fontWeight="bold">
+									<Typography variant="h6" component="h3" gutterBottom fontWeight="bold">
 										3. Book
 									</Typography>
 									<Typography color="text.secondary">

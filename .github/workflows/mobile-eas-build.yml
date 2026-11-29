@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-      - staging
+      - qa
     paths:
       - 'frontend/mobile/**'
       - '.github/workflows/mobile-eas-build.yml'
@@ -34,13 +34,19 @@ jobs:
   build:
     name: EAS Build
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    concurrency:
+      group: eas-${{ inputs.profile || (github.ref == 'refs/heads/main' && 'production') || 'staging' }}
+      cancel-in-progress: false
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: '22.22.2'
           cache: 'npm'
@@ -63,17 +69,17 @@ jobs:
         run: |
           # Determine profile based on branch or manual input
           if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "profile=${{ github.event.inputs.profile }}" >> $GITHUB_OUTPUT
-            echo "platform=${{ github.event.inputs.platform }}" >> $GITHUB_OUTPUT
+            echo "profile=${{ github.event.inputs.profile }}" >> "$GITHUB_OUTPUT"
+            echo "platform=${{ github.event.inputs.platform }}" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.ref }}" == "refs/heads/main" ]; then
-            echo "profile=production" >> $GITHUB_OUTPUT
-            echo "platform=all" >> $GITHUB_OUTPUT
-          elif [ "${{ github.ref }}" == "refs/heads/staging" ]; then
-            echo "profile=staging" >> $GITHUB_OUTPUT
-            echo "platform=all" >> $GITHUB_OUTPUT
+            echo "profile=production" >> "$GITHUB_OUTPUT"
+            echo "platform=all" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" == "refs/heads/qa" ]; then
+            echo "profile=staging" >> "$GITHUB_OUTPUT"
+            echo "platform=all" >> "$GITHUB_OUTPUT"
           else
-            echo "profile=preview" >> $GITHUB_OUTPUT
-            echo "platform=all" >> $GITHUB_OUTPUT
+            echo "profile=preview" >> "$GITHUB_OUTPUT"
+            echo "platform=all" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build app
@@ -83,39 +89,18 @@ jobs:
             --platform ${{ steps.build-config.outputs.platform }} \
             --profile ${{ steps.build-config.outputs.profile }} \
             --non-interactive \
-            --no-wait
+            --wait
 
       - name: Post build summary
         run: |
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-          echo "🚀 EAS Build Started"
+          echo "🚀 EAS Build Completed"
           echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
           echo ""
           echo "Platform: ${{ steps.build-config.outputs.platform }}"
           echo "Profile:  ${{ steps.build-config.outputs.profile }}"
-          echo "Branch:   ${{ github.ref_name }}"
+          echo "Branch:   $GITHUB_REF_NAME"
           echo ""
           echo "View build status at: https://expo.dev"
           echo ""
           echo "Maps keys are loaded from the EAS environment selected by the build profile."
-
-      - name: Comment on PR (if applicable)
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v6
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `
-              ## 🚀 EAS Build Started
-
-              **Platform**: ${{ steps.build-config.outputs.platform }}
-              **Profile**: ${{ steps.build-config.outputs.profile }}
-
-              View build status at [Expo Dashboard](https://expo.dev)
-
-              > Maps keys are loaded from the EAS environment selected by the build profile.
-              `
-            })

@@ -8,6 +8,22 @@ const {
   prisma,
 } = require('./setup');
 
+// API tests exercise ownership and persistence without requiring GCS credentials.
+const mockBucket = {
+  file: jest.fn((name) => ({
+    getSignedUrl: jest.fn(async () => [`https://upload.example.test/${name}`]),
+    download: jest.fn(async () => [await require('sharp')({
+      create: { width: 2, height: 2, channels: 3, background: '#ffffff' },
+    }).jpeg().toBuffer()]),
+    save: jest.fn(async () => {}),
+    makePublic: jest.fn(async () => {}),
+    delete: jest.fn(async () => {}),
+  })),
+};
+jest.mock('@google-cloud/storage', () => ({
+  Storage: jest.fn().mockImplementation(() => ({ bucket: () => mockBucket })),
+}));
+
 // Create test app
 const app = express();
 app.use(cors());
@@ -143,8 +159,6 @@ describe('Media/Photo Upload API Tests', () => {
 
   describe('POST /api/v1/media/confirm-upload', () => {
     it('should create photo record after upload confirmation', async () => {
-      // Note: In a real scenario, the file would be uploaded to GCS first
-      // For testing, we'll mock the fileName as if it was uploaded
       const mockFileName = `slots/${testSlot.id}/original_${Date.now()}.jpg`;
 
       const response = await request(app)
@@ -155,15 +169,10 @@ describe('Media/Photo Upload API Tests', () => {
           fileName: mockFileName,
         });
 
-      // This will fail in test environment without actual GCS setup
-      // But we can verify the authorization logic works
-      expect([201, 500]).toContain(response.status);
-
-      if (response.status === 201) {
-        expect(response.body).toHaveProperty('id');
-        expect(response.body).toHaveProperty('slotId');
-        expect(response.body.slotId).toBe(testSlot.id);
-      }
+      expect(response.status).toBe(201);
+      expect(response.body).toHaveProperty('id');
+      expect(response.body.slotId).toBe(testSlot.id);
+      await prisma.photo.deleteMany({ where: { slotId: testSlot.id } });
     });
 
     it('should reject confirm upload for non-owned slot', async () => {
@@ -248,8 +257,7 @@ describe('Media/Photo Upload API Tests', () => {
         .delete(`/api/v1/media/photos/${testPhoto.id}`)
         .set('Authorization', `Bearer ${authTokens.host}`);
 
-      // May fail without actual GCS setup, but authorization should work
-      expect([200, 500]).toContain(response.status);
+      expect(response.status).toBe(200);
     });
 
     it('should reject delete request from non-owner', async () => {

@@ -8,9 +8,16 @@ on:
   push:
     branches:
       - main
-      - develop
+      - dev
     paths:
       - 'frontend/mobile/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   env-security-check:
@@ -19,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0  # Full history for security scanning
 

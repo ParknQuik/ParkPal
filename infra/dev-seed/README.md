@@ -1,8 +1,9 @@
 # Development seed infrastructure
 
 OpenTofu owns only `parkpal-474417` / `asia-southeast1`. Staging and production
-remain in the existing deployment workflow. No apply or resource bootstrap is
-part of implementing these files. The $20/month limit is a release gate, not a
+remain in the existing deployment workflow. Preview bootstrap may create only
+the state and authentication prerequisites; OpenTofu apply remains a separate
+reviewed operation. The $20/month limit is a release gate, not a
 cost guarantee: include SQL storage/backups/PITR, NAT/IP, requests, builds,
 buckets, egress and Upstash in a current projection. See the
 [seed runbook](../../docs/DEPLOYMENT.md#budget-alerts-and-scaling).
@@ -72,18 +73,23 @@ Grant the Cloud Run service agent required network access, and retain the normal
 Cloud Scheduler service-agent role for OIDC. APIs must be enabled by bootstrap if
 needed to create WIF/deployer identities. The module subsequently adopts them.
 
-Create `development-infrastructure` **before dispatch**, require reviewers,
-prevent self-review, restrict deployment branches to `dev`, and disable admin
-bypass where supported. The plan job fails if reviewer protection is missing or
-cannot be inspected. The apply identity's WIF condition must require this exact
-environment; YAML alone cannot create GitHub approval protections.
+Create `development-infrastructure` **before any apply dispatch**, require
+reviewers, prevent self-review, restrict deployment branches to `dev`, and
+disable admin bypass where supported. A preview with `apply=false` can run
+without this environment; its artifact is marked not applicable while seed
+secret versions are unprovisioned. An apply request fails if reviewer protection
+is missing or cannot be inspected. The apply identity's WIF condition must
+require this exact environment; YAML alone cannot create GitHub approval
+protections.
 
 Repository variables used by plan: `SEED_WORKLOAD_IDENTITY_PROVIDER`,
 `SEED_TOFU_PLAN_SERVICE_ACCOUNT`, `SEED_STATE_BUCKET`, `SEED_TOFU_INPUTS`.
 Protected environment variable: `SEED_TOFU_APPLY_SERVICE_ACCOUNT` (and the same
 state bucket/provider if overridden). `SEED_TOFU_INPUTS` is the JSON equivalent
-of `seed.tfvars.example`, **excluding image**. Use numbered existing versions,
-real bucket names, SQL name and observed prior revision traffic. Do not put
+of `seed.tfvars.example`, **excluding image**. Preview may use numbered,
+unprovisioned seed references for design review only; apply requires every
+referenced version to exist and be enabled. Use real bucket names, SQL name,
+and observed prior revision traffic. Do not put
 credentials in variables. The image workflow retains the existing `development`
 environment and image publisher identity, with registry push permissions only.
 
@@ -137,24 +143,25 @@ before adoption rather than replacing storage or network resources.
 
 ## Preview, apply and rollout
 
-1. Build the seed image with `deploy-backend.yml` from `dev`. Copy its digest.
-2. Dispatch `seed-infrastructure.yml` from `dev` with `apply=false`. Download the
-   saved plan/text. Confirm existing API import/update, only intended seed
+1. Dispatch `deploy-backend.yml` from `dev` with `environment=development` and
+   `apply=false` (the default). It builds the seed image, passes its digest to
+   `seed-infrastructure.yml` as a reusable workflow, and uploads the saved plan
+   and text for review. Confirm existing API import/update, only intended seed
    resources, no deletion/replacement, existing names/settings and preserved API
    traffic. The plan checker rejects deletion, wrong region/project, secret-value
    resource types and API creation. It does not replace human settings review.
-3. To apply, dispatch with the same reviewed inputs, `apply=true`, and a URL to
-   approved release evidence. Review **that run's newly generated saved plan**
+2. For apply, provide the approved release-evidence URL and select `apply=true`.
+   Review **that run's newly generated saved plan**
    before approving `development-infrastructure`. The apply job consumes that
    exact binary artifact, not a re-plan. State locking and workflow concurrency
    serialize operations; stale saved plans must be regenerated and reviewed.
    CI commits the provider lock file and initializes it read-only.
-4. Keep Scheduler paused and API traffic on the prior revision. Run the managed
-   job only with authorization after checking database roles and backups:
-   `gcloud run jobs execute parkpal-seed-migrate --wait --region=asia-southeast1 --project=parkpal-474417`.
-   Applying job configuration does not execute it. Never deploy/update it with
-   gcloud. Migrations must remain compatible with the old API.
-5. Read `latest_revisions` output. Pin worker traffic after its first creation.
+3. After apply, the workflow executes the managed migration job and verifies
+   `/health/ready`, explicit pinned API traffic and paused Scheduler jobs.
+   Migrations must remain compatible with the old API. Never deploy/update the
+   managed job with gcloud. Traffic promotion, candidate tags and Scheduler
+   enablement remain separate saved-plan reviews.
+4. Read `latest_revisions` output. Pin worker traffic after its first creation.
    Add an API traffic entry with the exact candidate revision, `percent=0` and a
    private operator tag, retaining 100 percent on the old revision. Review/apply
    a new saved plan. Tagged URLs are live write paths; restrict knowledge of the

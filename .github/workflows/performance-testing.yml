@@ -20,15 +20,21 @@ on:
           - spike
           - soak
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   artillery-load-test:
     name: Artillery Load Test
     runs-on: ubuntu-latest
-    if: |
-      github.event_name == 'pull_request' ||
-      github.event_name == 'schedule' ||
-      github.event.inputs.test_type == 'load' ||
-      github.event.inputs.test_type == ''
+    timeout-minutes: 90
+    if: github.event_name == 'schedule' || inputs.test_type == 'load' || inputs.test_type == 'soak'
+    env:
+      TEST_TYPE: ${{ inputs.test_type || 'load' }}
 
     services:
       postgres:
@@ -76,7 +82,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22.22.2'
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
@@ -95,7 +101,7 @@ jobs:
           KNOWLEDGE_DATABASE_URL: postgresql://parkpal:testpassword@localhost:5433/parknquik_knowledge_test
         run: |
           npm run db:migrate
-          npm run seed || echo "⚠️ No seed script available - using empty database"
+          npm run seed
 
       - name: Start backend server
         working-directory: ./backend
@@ -108,66 +114,40 @@ jobs:
           NODE_ENV: test
           USE_SECRET_MANAGER: false
         run: |
-          npm start &
-          sleep 10
+          # index.js deliberately does not listen in test mode.
+          node -e "require('./index').listen(3000, '127.0.0.1')" > /tmp/performance-backend.log 2>&1 &
+          bash ../.github/scripts/wait-for-http.sh http://127.0.0.1:3000/health/ready || { cat /tmp/performance-backend.log; exit 1; }
 
       - name: Install Artillery
-        run: npm install -g artillery@latest
+        run: npm install -g artillery@2.0.21
 
       - name: Create reports directory
         run: mkdir -p performance-testing/reports
 
-      - name: Run Artillery Load Test
-        run: |
-          artillery run performance-testing/artillery/api-load-test.yml \
-            --output performance-testing/reports/artillery-load-test-report.json
+      - name: Run selected Artillery scenario
+        run: bash .github/scripts/run-performance.sh "$TEST_TYPE"
 
       - name: Generate HTML Report
         if: always()
         run: |
-          artillery report performance-testing/reports/artillery-load-test-report.json \
-            --output performance-testing/reports/artillery-load-test-report.html
+          artillery report performance-testing/reports/artillery-${{ env.TEST_TYPE }}-report.json \
+            --output performance-testing/reports/artillery-${{ env.TEST_TYPE }}-report.html
 
       - name: Upload Artillery Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: artillery-load-test-report
-          path: performance-testing/reports/artillery-load-test-report.*
+          name: artillery-${{ env.TEST_TYPE }}-report
+          path: performance-testing/reports/artillery-${{ env.TEST_TYPE }}-report.*
           retention-days: 30
-
-      - name: Comment PR with results
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const report = JSON.parse(fs.readFileSync('performance-testing/reports/artillery-load-test-report.json', 'utf8'));
-            const summary = report.aggregate;
-
-            const comment = `## Performance Test Results 🚀
-
-            **Load Test Summary:**
-            - **Total Requests:** ${summary.counters['http.requests']}
-            - **Request Rate:** ${summary.rates['http.request_rate']}/sec
-            - **Response Time (p95):** ${Math.round(summary.summaries['http.response_time'].p95)}ms
-            - **Response Time (p99):** ${Math.round(summary.summaries['http.response_time'].p99)}ms
-            - **Error Rate:** ${((summary.counters['errors.ETIMEDOUT'] || 0) / summary.counters['http.requests'] * 100).toFixed(2)}%
-
-            [View Full Report](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})
-            `;
-
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: comment
-            });
 
   k6-stress-test:
     name: k6 Stress Test
     runs-on: ubuntu-latest
-    if: github.event.inputs.test_type == 'stress'
+    if: inputs.test_type == 'stress' || inputs.test_type == 'spike'
+    timeout-minutes: 30
+    env:
+      TEST_TYPE: ${{ inputs.test_type }}
 
     services:
       postgres:
@@ -215,7 +195,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22.22.2'
 
       - name: Install backend dependencies
         working-directory: ./backend
@@ -232,7 +212,7 @@ jobs:
           KNOWLEDGE_DATABASE_URL: postgresql://parkpal:testpassword@localhost:5433/parknquik_knowledge_test
         run: |
           npm run db:migrate
-          npm run seed || echo "⚠️ No seed script available - using empty database"
+          npm run seed
 
       - name: Start backend server
         working-directory: ./backend
@@ -245,31 +225,27 @@ jobs:
           NODE_ENV: test
           USE_SECRET_MANAGER: false
         run: |
-          npm start &
-          sleep 10
+          # index.js deliberately does not listen in test mode.
+          node -e "require('./index').listen(3000, '127.0.0.1')" > /tmp/performance-backend.log 2>&1 &
+          bash ../.github/scripts/wait-for-http.sh http://127.0.0.1:3000/health/ready || { cat /tmp/performance-backend.log; exit 1; }
 
       - name: Install k6
-        run: |
-          sudo gpg -k
-          sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
-          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" | sudo tee /etc/apt/sources.list.d/k6.list
-          sudo apt-get update
-          sudo apt-get install k6
+        uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '0.57.0'
 
       - name: Create reports directory
         run: mkdir -p performance-testing/reports
 
-      - name: Run k6 Stress Test
-        run: |
-          k6 run performance-testing/k6/stress-test.js \
-            --out json=performance-testing/reports/k6-stress-test-report.json
+      - name: Run selected k6 scenario
+        run: bash .github/scripts/run-performance.sh "$TEST_TYPE"
 
       - name: Upload k6 Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: k6-stress-test-report
-          path: performance-testing/reports/k6-stress-test-report.json
+          name: k6-${{ env.TEST_TYPE }}-report
+          path: performance-testing/reports/*.json
           retention-days: 30
 
   lighthouse-ci:
@@ -283,7 +259,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22.22.2'
 
       - name: Install web dependencies
         working-directory: ./frontend/web
@@ -293,60 +269,25 @@ jobs:
         working-directory: ./frontend/web
         run: npm run build
 
-      - name: Run Lighthouse CI
+      - name: Install Lighthouse CI
         working-directory: ./performance-testing/lighthouse
-        run: |
-          npm install -g @lhci/cli@latest
-          lhci autorun
+        run: npm install -g @lhci/cli@0.13.0
+
+      - name: Run desktop Lighthouse
+        working-directory: ./performance-testing/lighthouse
+        run: lhci autorun
+
+      - name: Run mobile Lighthouse
+        if: always()
+        working-directory: ./performance-testing/lighthouse
+        run: lhci autorun --config=.lighthouserc-mobile.json
 
       - name: Upload Lighthouse Report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: lighthouse-report
-          path: .lighthouseci/
+          path: |
+            performance-testing/lighthouse/.lighthouseci-desktop/
+            performance-testing/lighthouse/.lighthouseci-mobile/
           retention-days: 30
-
-  performance-comparison:
-    name: Compare with Baseline
-    runs-on: ubuntu-latest
-    needs: [artillery-load-test]
-    if: always()
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Download current report
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: artillery-load-test-report
-
-      - name: Compare with baseline
-        continue-on-error: true
-        run: |
-          echo "📊 Comparing performance metrics with baseline..."
-
-          if [ -f "artillery-load-test-report.json" ]; then
-            echo "✅ Current performance report found"
-            # TODO: Add baseline comparison logic
-            # For now, just establish this as the baseline
-            echo "📝 This run will serve as the baseline for future comparisons"
-          else
-            echo "⚠️ No performance report found - artillery test may have failed"
-            echo "This is expected for the first few runs while establishing baselines"
-            exit 0
-          fi
-
-      - name: Comment degradation warning
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: '⚠️ **Performance Degradation Detected!** Response times have increased compared to baseline.'
-            });

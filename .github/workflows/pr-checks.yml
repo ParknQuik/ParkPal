@@ -4,6 +4,13 @@ on:
   pull_request:
     branches: [main, dev, qa]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   validate-pr:
     name: Validate Pull Request
@@ -11,11 +18,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Check PR title format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          PR_TITLE="${{ github.event.pull_request.title }}"
           if [[ ! "$PR_TITLE" =~ ^(feat|fix|docs|style|refactor|perf|test|chore|ci|build|revert)(\(.+\))?:\ .+ ]]; then
             echo "❌ PR title does not follow conventional commits format"
             echo "Expected format: type(scope): description"
@@ -28,7 +36,6 @@ jobs:
   backend-tests:
     name: Backend Tests
     runs-on: ubuntu-latest
-    continue-on-error: true  # Optional during MVP - don't block PRs
 
     services:
       postgres:
@@ -71,12 +78,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22.22.2'
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
@@ -118,25 +125,27 @@ jobs:
           DATABASE_URL: postgresql://parkpal:testpassword@localhost:5432/parkpal_test
           KNOWLEDGE_DATABASE_URL: postgresql://parkpal:testpassword@localhost:5433/parknquik_knowledge_test
           REDIS_URL: redis://localhost:6379
+          GCS_BUCKET_NAME: parkpal-test-photos
+          GOOGLE_MAPS_API_KEY: parkpal-test-maps-key
+          GOOGLE_CLIENT_ID: parkpal-test-google-client-id
           JWT_SECRET: test-secret-key-for-pr-checks
           QR_SECRET: test-qr-secret-for-pr-checks-only-64-character-hex-string-value
           NODE_ENV: test
           USE_SECRET_MANAGER: false
-        run: npm test || echo "⚠️ No tests configured yet"
+        run: npm test -- --runInBand
 
   frontend-web-tests:
     name: Frontend Web Tests
     runs-on: ubuntu-latest
-    continue-on-error: true  # Optional during MVP - don't block PRs
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22.22.2'
           cache: 'npm'
           cache-dependency-path: frontend/web/package-lock.json
 
@@ -153,19 +162,18 @@ jobs:
       - name: Run tests
         run: |
           cd frontend/web
-          npm test || echo "⚠️ No tests configured yet"
+          npm test -- --run
 
   frontend-mobile-checks:
     name: Frontend Mobile Checks
     runs-on: ubuntu-latest
-    continue-on-error: true  # Optional during MVP - don't block PRs
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
           node-version: '22.22.2'
           cache: 'npm'
@@ -179,12 +187,12 @@ jobs:
       - name: Type check
         run: |
           cd frontend/mobile
-          npx tsc --noEmit || echo "⚠️ Type checking skipped"
+          npx tsc --noEmit
 
       - name: Run tests
         run: |
           cd frontend/mobile
-          npm test || echo "⚠️ No tests configured yet"
+          npm test
 
   security-scan:
     name: Security Scan
@@ -192,7 +200,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Run npm audit (Backend)
         run: |
@@ -222,11 +230,11 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Check file sizes
         run: |
-          find . -type f -size +1M -not -path "./node_modules/*" -not -path "./.git/*" | while read file; do
+          find . -type f -size +1M -not -path "./node_modules/*" -not -path "./.git/*" | while read -r file; do
             echo "⚠️ Large file detected: $file ($(du -h "$file" | cut -f1))"
           done
 
@@ -241,7 +249,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
@@ -267,9 +275,10 @@ jobs:
 
     steps:
       - name: Validate branch flow
+        env:
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          BASE_BRANCH="${{ github.event.pull_request.base.ref }}"
-          HEAD_BRANCH="${{ github.event.pull_request.head.ref }}"
 
           echo "Base branch: $BASE_BRANCH"
           echo "Head branch: $HEAD_BRANCH"

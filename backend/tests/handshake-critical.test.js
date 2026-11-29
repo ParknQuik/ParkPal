@@ -339,7 +339,7 @@ describe('Critical Handshake Tests', () => {
 
   describe('Payment Integration', () => {
 
-    test('should create payment record', async () => {
+    test('rejects retired client-created payments', async () => {
       // First create a booking
       const booking = await prisma.booking.create({
         data: {
@@ -364,12 +364,8 @@ describe('Critical Handshake Tests', () => {
           transactionId: 'test_txn_123'
         });
 
-      // Accept 200, 201, or 404 (endpoint may not exist yet)
-      expect([200, 201, 404]).toContain(response.status);
-
-      if (response.status === 200 || response.status === 201) {
-        expect(response.body).toHaveProperty('amount', 50);
-      }
+      expect(response.status).toBe(410);
+      expect(await prisma.payment.count({ where: { bookingId: booking.id } })).toBe(0);
     });
 
     test('should fetch payment by id', async () => {
