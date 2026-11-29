@@ -1,4 +1,13 @@
-const emailService = require('../services/email');
+// Load after each test configures its environment; never contact real email APIs.
+jest.mock('resend', () => ({
+  Resend: jest.fn().mockImplementation(() => ({
+    emails: { send: jest.fn().mockResolvedValue({ data: { id: 'mock-resend-message' } }) },
+  })),
+}));
+const emailService = {
+  sendBookingConfirmationEmail: (...args) => require('../services/email').sendBookingConfirmationEmail(...args),
+  sendPasswordResetEmail: (...args) => require('../services/email').sendPasswordResetEmail(...args),
+};
 
 /**
  * Email Service Unit Tests

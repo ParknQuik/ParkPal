@@ -26,5 +26,5 @@ printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
   printf '### Seed image ready for infrastructure review\n\n'
   printf -- '- Image `%s`\n' "$image"
   printf -- '- Source `%s`\n' "$GITHUB_SHA"
-  printf 'Dispatch Seed Infrastructure with this digest. OpenTofu owns services, migration job, traffic and Scheduler.\n'
+  printf 'This run passes the digest to Seed Infrastructure for planning. OpenTofu owns services, migration job, traffic and Scheduler.\n'
 } >> "$GITHUB_STEP_SUMMARY"

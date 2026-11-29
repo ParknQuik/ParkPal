@@ -24,6 +24,7 @@ class FakePlaceAutocompleteElement extends HTMLElement {
 	}
 }
 const renderSearch = (mode: 'light' | 'dark' = 'light') => render(<ThemeProvider theme={createAppTheme(mode)}><BrowserRouter><Search /></BrowserRouter></ThemeProvider>);
+const focusPlaces = () => fireEvent.focus(screen.getByPlaceholderText('Search a place'));
 
 describe('Search Places autocomplete', () => {
 	beforeEach(() => {
@@ -50,6 +51,8 @@ describe('Search Places autocomplete', () => {
 
 	it('restricts suggestions to the Philippines and saves selected address and coordinates', async () => {
 		const view = renderSearch();
+		expect(loadGoogleMaps).not.toHaveBeenCalled();
+		focusPlaces();
 		await waitFor(() => expect(widgetInstance).toBeDefined());
 		expect(widgetInstance?.options.includedRegionCodes).toEqual(['ph']);
 		const place = { formattedAddress: 'Makati, Metro Manila, Philippines', location: { lat: () => 14.5547, lng: () => 121.0244 }, fetchFields: vi.fn().mockResolvedValue(undefined) };
@@ -66,8 +69,18 @@ describe('Search Places autocomplete', () => {
 		expect(widgetInstance?.isConnected).toBe(false);
 	});
 
+	it('keeps location typing focused when Places finishes loading', async () => {
+		renderSearch();
+		const initialInput = screen.getByPlaceholderText('Search a place') as HTMLInputElement;
+		fireEvent.change(initialInput, { target: { value: 'Makati' } });
+		act(() => initialInput.focus());
+		await waitFor(() => expect(widgetInstance?.shadowRoot?.activeElement).toBe(widgetInstance?.shadowRoot?.querySelector('input')));
+		expect(widgetInstance?.value).toBe('Makati');
+	});
+
 	it('disables parking search when a selected place has invalid coordinates', async () => {
 		renderSearch();
+		focusPlaces();
 		await waitFor(() => expect(widgetInstance).toBeDefined());
 		const place = { location: { lat: () => Number.NaN, lng: () => 121.0244 }, fetchFields: vi.fn().mockResolvedValue(undefined) };
 		widgetInstance?.dispatchEvent(Object.assign(new Event('gmp-select'), { placePrediction: { toPlace: () => place } }));
@@ -77,6 +90,7 @@ describe('Search Places autocomplete', () => {
 
 	it('clears selected coordinates when the widget input changes and preserves popular locations', async () => {
 		renderSearch();
+		focusPlaces();
 		await waitFor(() => expect(widgetInstance).toBeDefined());
 		fireEvent.click(screen.getByRole('button', { name: 'Manila' }));
 		expect(widgetInstance?.value).toBe('Manila');
@@ -90,18 +104,21 @@ describe('Search Places autocomplete', () => {
 		const error = new Error('Maps unavailable');
 		vi.mocked(loadGoogleMaps).mockRejectedValueOnce(error);
 		const view = renderSearch();
+		focusPlaces();
 		expect(await screen.findByText(/Maps unavailable/)).toBeInTheDocument();
 		view.unmount();
 	});
 
 	it('sets the Places field color scheme from the active theme', async () => {
 		const lightView = renderSearch('light');
+		focusPlaces();
 		await waitFor(() => expect(widgetInstance).toBeDefined());
 		let generatedStyles = Array.from(document.querySelectorAll('style')).map((style) => style.textContent).join(' ');
 		expect(generatedStyles).toContain('color-scheme:light');
 		lightView.unmount();
 
 		renderSearch('dark');
+		focusPlaces();
 		await waitFor(() => expect(widgetInstance).toBeDefined());
 		generatedStyles = Array.from(document.querySelectorAll('style')).map((style) => style.textContent).join(' ');
 		expect(generatedStyles).toContain('color-scheme:dark');

@@ -4,7 +4,9 @@ const path = require('path');
 // Load backend/.env.test before creating the Prisma client.
 const result = dotenv.config({ path: path.join(__dirname, '..', '.env.test') });
 
-if (result.error) {
+// CI supplies its runner-local database explicitly; .env.test is intentionally
+// untracked. Local runs still require the file to avoid an accidental target.
+if (result.error && !(process.env.CI && process.env.DATABASE_URL)) {
   console.error('Error loading .env.test file:', result.error);
   process.exit(1);
 }

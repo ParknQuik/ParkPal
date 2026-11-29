@@ -34,7 +34,6 @@ export default defineConfig({
         manualChunks: {
           // Vendor chunks for better caching
           'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-          'mui-vendor': ['@mui/material', '@mui/icons-material', '@emotion/react', '@emotion/styled'],
           'form-vendor': ['react-hook-form', '@hookform/resolvers', 'zod'],
           'map-vendor': ['@react-google-maps/api'],
         },

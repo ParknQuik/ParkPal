@@ -137,24 +137,25 @@ before adoption rather than replacing storage or network resources.
 
 ## Preview, apply and rollout
 
-1. Build the seed image with `deploy-backend.yml` from `dev`. Copy its digest.
-2. Dispatch `seed-infrastructure.yml` from `dev` with `apply=false`. Download the
-   saved plan/text. Confirm existing API import/update, only intended seed
+1. Dispatch `deploy-backend.yml` from `dev` with `environment=development` and
+   `apply=false` (the default). It builds the seed image, passes its digest to
+   `seed-infrastructure.yml` as a reusable workflow, and uploads the saved plan
+   and text for review. Confirm existing API import/update, only intended seed
    resources, no deletion/replacement, existing names/settings and preserved API
    traffic. The plan checker rejects deletion, wrong region/project, secret-value
    resource types and API creation. It does not replace human settings review.
-3. To apply, dispatch with the same reviewed inputs, `apply=true`, and a URL to
-   approved release evidence. Review **that run's newly generated saved plan**
+2. For apply, provide the approved release-evidence URL and select `apply=true`.
+   Review **that run's newly generated saved plan**
    before approving `development-infrastructure`. The apply job consumes that
    exact binary artifact, not a re-plan. State locking and workflow concurrency
    serialize operations; stale saved plans must be regenerated and reviewed.
    CI commits the provider lock file and initializes it read-only.
-4. Keep Scheduler paused and API traffic on the prior revision. Run the managed
-   job only with authorization after checking database roles and backups:
-   `gcloud run jobs execute parkpal-seed-migrate --wait --region=asia-southeast1 --project=parkpal-474417`.
-   Applying job configuration does not execute it. Never deploy/update it with
-   gcloud. Migrations must remain compatible with the old API.
-5. Read `latest_revisions` output. Pin worker traffic after its first creation.
+3. After apply, the workflow executes the managed migration job and verifies
+   `/health/ready`, explicit pinned API traffic and paused Scheduler jobs.
+   Migrations must remain compatible with the old API. Never deploy/update the
+   managed job with gcloud. Traffic promotion, candidate tags and Scheduler
+   enablement remain separate saved-plan reviews.
+4. Read `latest_revisions` output. Pin worker traffic after its first creation.
    Add an API traffic entry with the exact candidate revision, `percent=0` and a
    private operator tag, retaining 100 percent on the old revision. Review/apply
    a new saved plan. Tagged URLs are live write paths; restrict knowledge of the

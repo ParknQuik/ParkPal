@@ -1,34 +1,39 @@
 name: Seed Infrastructure
 
 on:
-  pull_request:
-    branches: [dev]
-    paths:
-      - '.github/scripts/check-seed-plan.py'
-      - '.github/scripts/test-check-seed-plan.py'
-      - '.github/scripts/test-seed-infrastructure.sh'
-      - '.github/workflows/seed-infrastructure.yml'
-      - 'infra/dev-seed/**'
-  workflow_dispatch:
+  workflow_call:
     inputs:
       image:
-        description: 'Immutable gcr.io/parkpal-474417/parkpal-backend@sha256 digest'
+        description: Immutable seed image digest produced by deploy-backend
         required: true
         type: string
       apply:
-        description: 'Apply the saved plan after protected environment approval'
+        description: Apply the saved plan after protected environment approval
+        required: false
         type: boolean
         default: false
       release_evidence:
-        description: 'Required for apply: URL to approved egress, sandbox, PITR, alerts and USD20 projection evidence'
+        description: Required for apply; URL to approved release evidence
+        required: false
         type: string
-        default: ''
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/scripts/deploy-seed-backend.sh'
+      - '.github/scripts/check-seed-staging.sh'
+      - '.github/scripts/check-seed-plan.py'
+      - '.github/scripts/test-check-seed-plan.py'
+      - '.github/scripts/test-seed-infrastructure.sh'
+      - '.github/scripts/test-seed-workflows.py'
+      - '.github/workflows/deploy-backend.yml'
+      - '.github/workflows/seed-infrastructure.yml'
+      - 'infra/dev-seed/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: parkpal-dev-seed-infrastructure
+  group: parkpal-dev-seed-infrastructure-${{ github.event.pull_request.number || 'deploy' }}
   cancel-in-progress: false
 
 env:
@@ -56,14 +61,16 @@ jobs:
           tofu validate
           bash ../../.github/scripts/test-seed-infrastructure.sh
           python3 ../../.github/scripts/test-check-seed-plan.py
+          python3 ../../.github/scripts/test-seed-workflows.py
 
   plan:
-    if: github.ref == 'refs/heads/dev'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'development' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
+      actions: read
     defaults:
       run:
         working-directory: infra/dev-seed
@@ -76,21 +83,55 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          APPLY_REQUESTED: ${{ inputs.apply }}
+          RELEASE_EVIDENCE: ${{ inputs.release_evidence }}
         run: |
           gh api "repos/$REPOSITORY/environments/development-infrastructure" > "$RUNNER_TEMP/environment.json"
+          # jq variables must remain literal for jq, not expand in the shell.
+          # shellcheck disable=SC2016
           jq -e '.protection_rules | any(.type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length > 0))' "$RUNNER_TEMP/environment.json" >/dev/null
+          jq -e '.deployment_branch_policy.protected_branches == false and .deployment_branch_policy.custom_branch_policies == true' "$RUNNER_TEMP/environment.json" >/dev/null
+          gh api "repos/$REPOSITORY/environments/development-infrastructure/deployment-branch-policies" > "$RUNNER_TEMP/branch-policies.json"
+          jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "dev"' "$RUNNER_TEMP/branch-policies.json" >/dev/null
+          if [[ "$APPLY_REQUESTED" == true && ! "$RELEASE_EVIDENCE" =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]]; then
+            echo 'Apply requires an HTTPS release-evidence URL.' >&2
+            exit 1
+          fi
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SEED_TOFU_PLAN_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
       - name: Initialize and validate
         env:
+          WIF_PROVIDER: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
+          PLAN_SERVICE_ACCOUNT: ${{ vars.SEED_TOFU_PLAN_SERVICE_ACCOUNT }}
           STATE_BUCKET: ${{ vars.SEED_STATE_BUCKET }}
           SEED_INPUTS: ${{ vars.SEED_TOFU_INPUTS }}
+          IMAGE_DIGEST: ${{ inputs.image }}
         run: |
+          test -n "$WIF_PROVIDER" || { echo 'Missing SEED_WORKLOAD_IDENTITY_PROVIDER.' >&2; exit 1; }
+          test -n "$PLAN_SERVICE_ACCOUNT" || { echo 'Missing SEED_TOFU_PLAN_SERVICE_ACCOUNT.' >&2; exit 1; }
           test -n "$STATE_BUCKET"
-          printf '%s' "$SEED_INPUTS" | jq -e 'type == "object" and (has("image") | not)' >/dev/null
-          printf '%s' "$SEED_INPUTS" > seed.auto.tfvars.json
+          [[ "$IMAGE_DIGEST" =~ ^gcr\.io/parkpal-474417/parkpal-backend@sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid immutable seed image digest.' >&2; exit 1; }
+          printf '%s' "$SEED_INPUTS" | jq -e 'type == "object" and (has("image") | not) and (.secret_versions | type == "object") and (.secret_versions | all(.[]; type == "string" and test("^[1-9][0-9]*$")))' >/dev/null || { echo 'SEED_TOFU_INPUTS must be JSON metadata with numbered secret versions and no image field.' >&2; exit 1; }
+          gcloud storage buckets describe "gs://$STATE_BUCKET" --project=parkpal-474417 >/dev/null || { echo 'Configured seed state bucket is unavailable.' >&2; exit 1; }
+          required_secrets=(parkpal-seed-api-database-url parkpal-seed-worker-database-url parkpal-seed-migration-database-url parkpal-seed-jwt-secret parkpal-seed-admin-mfa-encryption-key parkpal-seed-qr-secret parkpal-seed-redis-url parkpal-seed-paymongo-secret-key parkpal-seed-paymongo-public-key parkpal-seed-paymongo-webhook-secret parkpal-seed-resend-api-key parkpal-seed-google-maps-api-key parkpal-seed-invited-emails)
+          for secret in "${required_secrets[@]}"; do
+            version=$(jq -r --arg name "$secret" '.secret_versions[$name] // empty' <<<"$SEED_INPUTS")
+            [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Missing numbered version for $secret." >&2; exit 1; }
+            state=$(gcloud secrets versions describe "$version" --secret="$secret" --project=parkpal-474417 --format='value(state)' 2>/dev/null) || { echo "Missing Secret Manager version metadata for $secret:$version." >&2; exit 1; }
+            [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
+          done
+          optional_secrets=$(jq -r '([if (.places_secret_version // "") != "" then "google-places-api-key" else empty end, if ((.oauth_client_ids.FACEBOOK_APP_ID // "") != "") then "parkpal-seed-facebook-app-secret" else empty end] | .[])' <<<"$SEED_INPUTS")
+          while IFS= read -r secret; do
+            [[ -n "$secret" ]] || continue
+            if [[ "$secret" == google-places-api-key ]]; then version=$(jq -r '.places_secret_version' <<<"$SEED_INPUTS"); else version=$(jq -r --arg secret "$secret" '.secret_versions[$secret] // empty' <<<"$SEED_INPUTS"); fi
+            [[ "$version" =~ ^[1-9][0-9]*$ ]] || { echo "Missing numbered version for $secret." >&2; exit 1; }
+            state=$(gcloud secrets versions describe "$version" --secret="$secret" --project=parkpal-474417 --format='value(state)' 2>/dev/null) || { echo "Missing Secret Manager version metadata for $secret:$version." >&2; exit 1; }
+            [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
+          done <<<"$optional_secrets"
+          jq --arg image "$IMAGE_DIGEST" '. + {image: $image}' <<<"$SEED_INPUTS" > seed.auto.tfvars.json
           tofu fmt -check
           tofu init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET" -backend-config="prefix=dev-seed"
           tofu validate
@@ -98,10 +139,14 @@ jobs:
           python3 ../../.github/scripts/test-check-seed-plan.py
       - name: Save plan and enforce seed boundaries
         run: |
+          jq '{api_traffic, scheduler_paused: (if has("scheduler_paused") then .scheduler_paused else true end)}' seed.auto.tfvars.json > seed-staging.json
+          bash ../../.github/scripts/check-seed-staging.sh before
           tofu plan -input=false -lock-timeout=5m -out=seed.tfplan
           tofu show -json seed.tfplan > "$RUNNER_TEMP/seed-plan.json"
           python3 ../../.github/scripts/check-seed-plan.py "$RUNNER_TEMP/seed-plan.json"
           tofu show -no-color seed.tfplan > seed-plan.txt
+          # Literal Markdown backticks, not shell command substitution.
+          # shellcheck disable=SC2016
           printf 'Review the saved plan artifact for commit `%s`. Apply uses this exact plan.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -109,12 +154,13 @@ jobs:
           path: |
             infra/dev-seed/seed.tfplan
             infra/dev-seed/seed-plan.txt
+            infra/dev-seed/seed-staging.json
           retention-days: 1
           if-no-files-found: error
 
   apply:
     needs: plan
-    if: inputs.apply && inputs.release_evidence != '' && github.ref == 'refs/heads/dev'
+    if: inputs.apply && inputs.release_evidence != '' && github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'development' && github.ref == 'refs/heads/dev'
     environment: development-infrastructure
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -134,16 +180,45 @@ jobs:
         with:
           name: seed-plan-${{ github.run_id }}-${{ github.run_attempt }}
           path: infra/dev-seed
+      - name: Verify protected apply identity
+        env:
+          APPLY_SERVICE_ACCOUNT: ${{ vars.SEED_TOFU_APPLY_SERVICE_ACCOUNT }}
+        run: |
+          [[ "$APPLY_SERVICE_ACCOUNT" =~ ^[a-z0-9-]+@parkpal-474417\.iam\.gserviceaccount\.com$ ]] || { echo 'Invalid protected apply service account.' >&2; exit 1; }
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SEED_TOFU_APPLY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
       - name: Apply the reviewed saved plan
         env:
           STATE_BUCKET: ${{ vars.SEED_STATE_BUCKET }}
-          RELEASE_EVIDENCE: ${{ inputs.release_evidence }}
         run: |
-          [[ "$RELEASE_EVIDENCE" == https://* ]] || { echo 'Provide the approved release evidence URL'; exit 1; }
+          bash ../../.github/scripts/check-seed-staging.sh before
           tofu init -input=false -lockfile=readonly -backend-config="bucket=$STATE_BUCKET" -backend-config="prefix=dev-seed"
           tofu apply -input=false -lock-timeout=5m seed.tfplan
-          tofu output
+      - name: Execute managed seed migration
+        run: |
+          if gcloud run jobs execute parkpal-seed-migrate --wait --region=asia-southeast1 --project=parkpal-474417; then
+            echo '### Seed migration job completed successfully' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '### Seed migration command failed' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Verify readiness, pinned API traffic, and paused Scheduler
+        run: |
+          bash ../../.github/scripts/check-seed-staging.sh after
+          api_url=$(gcloud run services describe parkpal-backend-dev --region=asia-southeast1 --project=parkpal-474417 --format='value(status.url)')
+          test -n "$api_url" || { echo 'Development API URL is unavailable.' >&2; exit 1; }
+          for attempt in {1..12}; do
+            if [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$api_url/health/ready" || true)" == 200 ]]; then break; fi
+            [[ "$attempt" == 12 ]] && { echo 'Development API /health/ready did not return HTTP 200.' >&2; exit 1; }
+            sleep 10
+          done
+          {
+            echo '### Development seed apply verified'
+            echo '- Migration job: succeeded'
+            echo '- API readiness: HTTP 200'
+            echo '- API traffic: pinned to explicit revisions'
+            echo '- Seed Scheduler: all three jobs paused'
+          } >> "$GITHUB_STEP_SUMMARY"

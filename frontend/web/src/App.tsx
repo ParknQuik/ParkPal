@@ -6,7 +6,6 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { RoleRoute } from './components/RoleRoute';
 import { NavBar } from './components/NavBar';
 import ErrorBoundary from './components/ErrorBoundary';
-import LoadingSpinner from './components/LoadingSpinner';
 import { ThemeModeProvider } from './theme/ThemeModeProvider';
 import { initializePerformanceMonitoring, stopPerformanceMonitoring } from './utils/performance';
 import { Box, Button, Container, Link as MuiLink, Paper, Typography } from '@mui/material';
@@ -99,7 +98,7 @@ function PrivacyControls() {
   };
   return <>
     {choice === null && <Paper role="region" aria-label="Privacy choices" elevation={8} sx={{ position: 'fixed', zIndex: 1300, left: 16, right: 16, bottom: 16, p: 2, maxWidth: 760, mx: 'auto' }}>
-      <Typography variant="subtitle1" fontWeight={700}>Your privacy choices</Typography>
+      <Typography variant="subtitle1" component="p" fontWeight={700}>Your privacy choices</Typography>
       <Typography variant="body2" sx={{ my: 1 }}>ParknQuik uses essential storage to keep you signed in. Optional performance analytics are off unless you allow them. Read our <MuiLink component={Link} to="/privacy">Privacy Policy</MuiLink>.</Typography>
       <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
         <Button variant="contained" onClick={() => saveChoice('accepted')}>Allow optional analytics</Button>
@@ -183,8 +182,9 @@ function App() {
           <AuthProvider>
             <SiteMetadata />
             <NavBar />
-            <Suspense fallback={<LoadingSpinner />}>
-              <Routes>
+            <Box component="main" sx={{ display: 'flow-root', minHeight: { xs: 'calc(100vh + 96px)', md: 'calc(100vh - 156px)' } }}>
+              <Suspense fallback={<Box role="status" sx={{ minHeight: 320, display: 'grid', placeItems: 'center' }}>Loading page…</Box>}>
+                <Routes>
                 {renderRoutes(publicRoutes)}
                 <Route path="/privacy" element={<PrivacyPolicy />} />
                 <Route path="/terms" element={<TermsOfService />} />
@@ -199,8 +199,9 @@ function App() {
                   </RoleRoute>
                 ))}
                 <Route path="*" element={<NotFound />} />
-              </Routes>
-            </Suspense>
+                </Routes>
+              </Suspense>
+            </Box>
             <PrivacyControls />
           </AuthProvider>
         </Router>

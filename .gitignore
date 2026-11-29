@@ -20,6 +20,10 @@ node_modules
 !tsconfig.json
 !app.json
 !frontend/mobile/eas.json
+!performance-testing/lighthouse/lighthouserc.json
+!performance-testing/lighthouse/.lighthouserc-mobile.json
+!performance-testing/lighthouse/budget.json
+!frontend/web/public/manifest.json
 !/docs/map-styles/parknquik-light.json
 !/docs/map-styles/parknquik-dark.json
 !backend/config/knowledge/sources.json
@@ -34,6 +38,10 @@ node_modules
 /backend/.parking-data/
 /backend/generated/
 /playwright-report/
+/performance-testing/reports/
+/performance-testing/lighthouse/.lighthouseci/
+/performance-testing/lighthouse/.lighthouseci-desktop/
+/performance-testing/lighthouse/.lighthouseci-mobile/
 
 # macOS system files
 .DS_Store

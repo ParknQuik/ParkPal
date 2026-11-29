@@ -147,15 +147,17 @@ for bootstrap, imports and the protected saved-plan workflow. The commands in
 older deployment evidence describe the former imperative workflow.
 
 1. Dispatch `deploy-backend.yml` from `dev` with `environment=development`.
-   It only builds and publishes an immutable image digest; it does not migrate,
-   deploy services, change traffic or configure Scheduler.
-2. Supply that digest to `seed-infrastructure.yml`. First review a plan-only
-   run. Import existing resources before applying. Apply the saved plan only
-   after release evidence and the protected environment review. Keep API
-   traffic pinned to the prior revision and Scheduler paused. First creation
-   of the private worker can use its latest revision without scheduled callers.
-3. Execute the managed migration job after checking the database target and
-   compatibility with old revisions. Use a subsequent reviewed plan to add an
+   The workflow builds the immutable seed image and passes its digest directly
+   to the reusable OpenTofu workflow. `apply=false` is the default: review the
+   saved plan artifact and import existing resources before applying. For an
+   apply, provide the release-evidence URL and select `apply=true`; the
+   `development-infrastructure` reviewers approve that run's exact saved plan.
+   After approval, the workflow applies it, executes `parkpal-seed-migrate`,
+   checks `/health/ready`, confirms API traffic stays pinned to explicit
+   revisions, and confirms all seed Scheduler jobs remain paused. It does not
+   promote traffic or enable Scheduler. First creation of the private worker
+   can use its latest revision without scheduled callers.
+2. Use subsequent, separately reviewed OpenTofu plans to add an
    operator-only candidate tag to the exact new API revision. Check database
    and Redis health, egress and the release checklist through that tag.
    For promotion, pause/drain workers and retire legacy cron before overlap;

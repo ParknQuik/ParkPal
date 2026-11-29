@@ -64,7 +64,7 @@ export const NavBar: React.FC = () => {
   return (
     <AppBar position="sticky" elevation={0}>
       <Toolbar>
-        <Button color="inherit" onClick={() => navigate(user ? '/search' : '/')} aria-label="ParknQuik home" sx={{ flexGrow: 1, justifyContent: 'flex-start', textTransform: 'none', fontSize: '1.22rem', fontWeight: 800, letterSpacing: '-.045em', '&:hover': { backgroundColor: 'transparent', boxShadow: 'none' } }}>
+        <Button color="inherit" onClick={() => navigate(user ? '/search' : '/')} sx={{ flexGrow: 1, justifyContent: 'flex-start', textTransform: 'none', fontSize: '1.22rem', fontWeight: 800, letterSpacing: '-.045em', '&:hover': { backgroundColor: 'transparent', boxShadow: 'none' } }}>
           <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, mr: 1.1, borderRadius: '10px 10px 10px 3px', bgcolor: 'primary.main', color: 'primary.contrastText', fontSize: 16, fontWeight: 900 }}>P</Box>
           <Box component="span">ParknQuik</Box>
         </Button>

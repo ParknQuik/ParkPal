@@ -7,7 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { MINIMUM_COVERAGE } = require('./test-coverage-enforcer');
 
 const projectRoot = path.resolve(__dirname, '../..');
 const reportsDir = path.join(projectRoot, 'test-automator/reports');
@@ -41,44 +41,25 @@ function parseCoverageSummary(coverageDir) {
  */
 function gatherTestResults() {
   const results = {
-    backend: { status: 'unknown', tests: 0, passed: 0, failed: 0, coverage: null },
-    mobile: { status: 'unknown', tests: 0, passed: 0, failed: 0, coverage: null },
-    web: { status: 'unknown', tests: 0, passed: 0, failed: 0, coverage: null },
-    contract: { status: 'unknown', issues: 0 },
+    backend: { status: 'unavailable', tests: 0, passed: 0, failed: 0, coverage: null },
+    mobile: { status: 'unavailable', tests: 0, passed: 0, failed: 0, coverage: null },
+    web: { status: 'unavailable', tests: 0, passed: 0, failed: 0, coverage: null },
+    contract: { status: 'unavailable', issues: 0 },
   };
 
-  // Backend results
-  try {
-    const backendCoverage = path.join(projectRoot, 'backend/coverage');
-    if (fs.existsSync(backendCoverage)) {
-      results.backend.coverage = parseCoverageSummary(backendCoverage);
-      results.backend.status = 'passed';
-    }
-  } catch (err) {
-    console.log('Backend coverage not found');
-  }
 
-  // Mobile results
-  try {
-    const mobileCoverage = path.join(projectRoot, 'frontend/mobile/coverage');
-    if (fs.existsSync(mobileCoverage)) {
-      results.mobile.coverage = parseCoverageSummary(mobileCoverage);
-      results.mobile.status = 'passed';
-    }
-  } catch (err) {
-    console.log('Mobile coverage not found');
+  const artifactRoot = process.env.COVERAGE_REPORTS_DIR;
+  for (const [name, localPath] of Object.entries({
+    backend: 'backend/coverage', mobile: 'frontend/mobile/coverage', web: 'frontend/web/coverage',
+  })) {
+    const coverageDir = artifactRoot
+      ? path.resolve(artifactRoot, name + '-coverage-report')
+      : path.join(projectRoot, localPath);
+    results[name].coverage = parseCoverageSummary(coverageDir);
+    // A coverage file can exist even when tests failed; use the job result.
+    results[name].status = process.env[name.toUpperCase() + '_TEST_RESULT'] || 'unavailable';
   }
-
-  // Web results
-  try {
-    const webCoverage = path.join(projectRoot, 'frontend/web/coverage');
-    if (fs.existsSync(webCoverage)) {
-      results.web.coverage = parseCoverageSummary(webCoverage);
-      results.web.status = 'passed';
-    }
-  } catch (err) {
-    console.log('Web coverage not found');
-  }
+  results.contract.status = process.env.CONTRACT_TEST_RESULT || 'unavailable';
 
   return results;
 }
@@ -251,7 +232,7 @@ function generateHTMLReport(results) {
   <div class="container">
     <header>
       <h1>🚗 ParkPal Test Report</h1>
-      <p>Comprehensive Test Suite Results</p>
+      <p>Test jobs and coverage artifacts</p>
       <p style="font-size: 0.9rem; margin-top: 10px;">Generated: ${new Date(timestamp).toLocaleString()}</p>
     </header>
 
@@ -262,7 +243,7 @@ function generateHTMLReport(results) {
           <span class="icon">⚙️</span>
           Backend Tests
         </h3>
-        <span class="status-badge ${results.backend.status === 'passed' ? 'status-passed' : 'status-warning'}">
+        <span class="status-badge ${results.backend.status === 'success' ? 'status-passed' : 'status-warning'}">
           ${results.backend.status}
         </span>
         ${results.backend.coverage ? `
@@ -272,7 +253,7 @@ function generateHTMLReport(results) {
               <span class="metric-value">${results.backend.coverage.statements.pct.toFixed(1)}%</span>
             </div>
             <div class="coverage-bar">
-              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.statements.pct)}"
+              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.statements.pct, MINIMUM_COVERAGE.statements)}"
                    style="width: ${results.backend.coverage.statements.pct}%"></div>
             </div>
 
@@ -281,7 +262,7 @@ function generateHTMLReport(results) {
               <span class="metric-value">${results.backend.coverage.branches.pct.toFixed(1)}%</span>
             </div>
             <div class="coverage-bar">
-              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.branches.pct)}"
+              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.branches.pct, MINIMUM_COVERAGE.branches)}"
                    style="width: ${results.backend.coverage.branches.pct}%"></div>
             </div>
 
@@ -290,7 +271,7 @@ function generateHTMLReport(results) {
               <span class="metric-value">${results.backend.coverage.functions.pct.toFixed(1)}%</span>
             </div>
             <div class="coverage-bar">
-              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.functions.pct)}"
+              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.functions.pct, MINIMUM_COVERAGE.functions)}"
                    style="width: ${results.backend.coverage.functions.pct}%"></div>
             </div>
 
@@ -299,7 +280,7 @@ function generateHTMLReport(results) {
               <span class="metric-value">${results.backend.coverage.lines.pct.toFixed(1)}%</span>
             </div>
             <div class="coverage-bar">
-              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.lines.pct)}"
+              <div class="coverage-fill ${getCoverageClass(results.backend.coverage.lines.pct, MINIMUM_COVERAGE.lines)}"
                    style="width: ${results.backend.coverage.lines.pct}%"></div>
             </div>
           </div>
@@ -312,7 +293,7 @@ function generateHTMLReport(results) {
           <span class="icon">📱</span>
           Mobile Tests
         </h3>
-        <span class="status-badge ${results.mobile.status === 'passed' ? 'status-passed' : 'status-warning'}">
+        <span class="status-badge ${results.mobile.status === 'success' ? 'status-passed' : 'status-warning'}">
           ${results.mobile.status}
         </span>
         ${results.mobile.coverage ? `
@@ -335,7 +316,7 @@ function generateHTMLReport(results) {
           <span class="icon">🌐</span>
           Web Tests
         </h3>
-        <span class="status-badge ${results.web.status === 'passed' ? 'status-passed' : 'status-warning'}">
+        <span class="status-badge ${results.web.status === 'success' ? 'status-passed' : 'status-warning'}">
           ${results.web.status}
         </span>
         ${results.web.coverage ? `
@@ -368,11 +349,9 @@ function generateHTMLReport(results) {
     </div>
 
     <footer>
+      <p>Backend enforced thresholds: ${Object.entries(MINIMUM_COVERAGE).map(([metric, value]) => metric + ": " + value + "%").join(", ")}. Mobile and web: reporting only.</p>
       <p>Generated by ParkPal Test Automation Framework</p>
-      <p style="margin-top: 8px;">
-        <a href="file://${path.join(projectRoot, 'backend/coverage/lcov-report/index.html')}"
-           style="color: #667eea; text-decoration: none;">View Detailed Coverage Report →</a>
-      </p>
+      <p>Detailed HTML and LCOV reports are available in each component coverage artifact.</p>
     </footer>
   </div>
 </body>
@@ -382,10 +361,8 @@ function generateHTMLReport(results) {
   return html;
 }
 
-function getCoverageClass(percentage) {
-  if (percentage >= 80) return '';
-  if (percentage >= 60) return 'medium';
-  return 'low';
+function getCoverageClass(percentage, threshold) {
+  return threshold !== undefined && percentage < threshold ? 'low' : '';
 }
 
 /**

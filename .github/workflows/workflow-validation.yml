@@ -1,0 +1,40 @@
+name: Workflow Validation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/**'
+      - 'test-automator/scripts/**'
+      - 'performance-testing/**'
+  push:
+    branches: [dev, qa, main]
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/**'
+      - 'test-automator/scripts/**'
+      - 'performance-testing/**'
+permissions:
+  contents: read
+concurrency:
+  group: workflow-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate every root workflow
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -pyflakes=
+      - name: Check shell syntax
+        run: |
+          for script in .github/scripts/*.sh; do bash -n "$script"; done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - name: Test workflow and staging contracts
+        run: |
+          python3 .github/scripts/test-seed-workflows.py
+          python3 .github/scripts/test-seed-staging.py
+          node --test test-automator/scripts/test-report.test.js
