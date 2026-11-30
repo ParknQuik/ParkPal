@@ -87,6 +87,19 @@ exports.sendPasswordResetEmail = async (email, name, resetToken) => {
   }
 };
 
+exports.sendDriverSignupEmail = async (email, token) => {
+  if (!resend) throw new Error('Email provider unavailable');
+  const link = new URL('/driver-setup', process.env.FRONTEND_URL);
+  link.hash = new URLSearchParams({ token }).toString();
+  const result = await resend.emails.send({
+    from: 'ParkPal <noreply@parknquik.com>',
+    to: email,
+    subject: 'Set up your ParknQuik driver account',
+    text: `Choose your name and password to complete registration. This link expires in one hour.\n\n${link.href}`,
+  });
+  if (result.error || !result.data?.id) throw new Error('Email provider declined the invitation');
+};
+
 exports.sendAdminInvitationEmail = async (email, invitationToken) => {
   const inviteUrl = `${process.env.FRONTEND_URL}/accept-admin-invitation#token=${encodeURIComponent(invitationToken)}`;
   const client = resend || fallbackLogger;

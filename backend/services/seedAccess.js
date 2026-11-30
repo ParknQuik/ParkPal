@@ -10,6 +10,10 @@ function invitedEmails() {
   return (process.env.SEED_INVITED_EMAILS || '').split(',').map(normalizeEmail);
 }
 
+function isInvitedDriver(email) {
+  return isSeedInviteOnly() && !!email && invitedEmails().includes(normalizeEmail(email));
+}
+
 function validateSeedAccessConfig(required = false) {
   if (required && !isSeedInviteOnly()) return ['SEED_INVITE_ONLY must be true'];
   if (isSeedInviteOnly() && !invitedEmails().every(email => /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(email))) {
@@ -19,9 +23,9 @@ function validateSeedAccessConfig(required = false) {
 }
 
 function assertSeedAccess(email) {
-  if (isSeedInviteOnly() && (!email || !invitedEmails().includes(normalizeEmail(email)))) {
+  if (isSeedInviteOnly() && !isInvitedDriver(email)) {
     throw Object.assign(new Error('A ParknQuik seed invitation is required'), { statusCode: 403 });
   }
 }
 
-module.exports = { isSeedInviteOnly, assertSeedAccess, validateSeedAccessConfig, normalizeEmail };
+module.exports = { isSeedInviteOnly, isInvitedDriver, assertSeedAccess, validateSeedAccessConfig, normalizeEmail };
