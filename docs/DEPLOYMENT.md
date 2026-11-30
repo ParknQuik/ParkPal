@@ -25,7 +25,9 @@ The seed uses the existing `parkpal-backend-dev` service in `parkpal-474417`,
 Singapore (`asia-southeast1`), with a private `parkpal-backend-dev-worker` and
 dedicated `parkpal_seed` database. GitHub uses the `development` environment on
 `dev`. The API and worker use production runtime settings, request-based billing,
-one vCPU, 512 MiB, and zero to one instance each. The worker's concurrency is one.
+one vCPU and 512 MiB. The API has a service maximum of two and a revision
+maximum of one; the worker has a maximum of one for both. Both use zero minimum
+instances. The worker's concurrency is one.
 Only the worker runs hosted scheduled work. Knowledge stays local.
 
 ### Inventory and rehearsal

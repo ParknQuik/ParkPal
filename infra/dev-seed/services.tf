@@ -69,7 +69,7 @@ resource "google_cloud_run_v2_service" "seed" {
   ingress              = each.key == "api" ? "INGRESS_TRAFFIC_ALL" : "INGRESS_TRAFFIC_INTERNAL_ONLY"
   scaling {
     min_instance_count = 0
-    max_instance_count = 1
+    max_instance_count = each.key == "api" ? 2 : 1
   }
   template {
     service_account                  = google_service_account.seed[each.key].email
