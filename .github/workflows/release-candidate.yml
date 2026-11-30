@@ -2,6 +2,10 @@ name: Release Cloud Run candidate
 
 on:
   workflow_call:
+    secrets:
+      GCP_SA_KEY:
+        description: Existing development web publisher credential
+        required: false
     inputs:
       component:
         required: true

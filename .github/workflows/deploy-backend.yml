@@ -8,6 +8,7 @@ on:
       - '.github/workflows/deploy-backend.yml'
       - '.github/workflows/release-candidate.yml'
       - '.github/scripts/release-candidate.sh'
+      - '.github/scripts/resolve-run-image.py'
   workflow_dispatch:
     inputs:
       environment:

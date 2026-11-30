@@ -9,6 +9,7 @@ on:
       - '.github/workflows/deploy-web.yml'
       - '.github/workflows/release-candidate.yml'
       - '.github/scripts/release-candidate.sh'
+      - '.github/scripts/resolve-run-image.py'
   workflow_dispatch:
     inputs:
       environment:
@@ -257,7 +258,8 @@ jobs:
           image="gcr.io/$GCP_PROJECT_ID/${{ needs.setup.outputs.service-name }}"
           digest=$(gcloud container images describe "$image:${{ github.sha }}" --format='value(image_summary.digest)')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid image digest' >&2; exit 1; }
-          echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
+          image=$(docker manifest inspect "$image@$digest" | python3 ../../.github/scripts/resolve-run-image.py "$image@$digest")
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
   release:
     needs: [setup, build-and-test, deploy]
@@ -265,6 +267,8 @@ jobs:
       contents: read
       id-token: write
     uses: ./.github/workflows/release-candidate.yml
+    secrets:
+      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
     with:
       component: web
       environment: ${{ needs.setup.outputs.environment }}

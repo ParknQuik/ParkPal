@@ -21,6 +21,7 @@ if [[ ! "$image" =~ ^gcr\.io/$PROJECT_ID/parkpal-backend@sha256:[0-9a-f]{64}$ ]]
   echo 'Expected a pushed backend image digest.' >&2
   exit 1
 fi
+image=$(docker manifest inspect "$image" | python3 .github/scripts/resolve-run-image.py "$image")
 printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
 {
   printf '### Backend image ready for release review\n\n'
