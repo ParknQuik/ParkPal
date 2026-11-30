@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check release routing and the disabled seed apply contract."""
 import json
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -28,6 +29,24 @@ apply = seed["jobs"]["apply"]
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_web_publisher_secret_crosses_reusable_workflow_boundary(self):
+        web = workflow("deploy-web")
+        release = workflow("release-candidate")
+        self.assertEqual(web["jobs"]["release"]["secrets"], {
+            "GCP_SA_KEY": "${{ secrets.GCP_SA_KEY }}"})
+        self.assertFalse(release["on"]["workflow_call"]["secrets"]["GCP_SA_KEY"]["required"])
+        self.assertNotIn("secrets", jobs["release"])
+
+    def test_both_publishers_resolve_the_platform_digest(self):
+        backend = (ROOT / ".github/scripts/deploy-seed-backend.sh").read_text()
+        web = workflow("deploy-web")["jobs"]["deploy"]["steps"]
+        web_build = next(step for step in web if step.get("id") == "image")["run"]
+        for script in (backend, web_build):
+            self.assertIn("docker manifest inspect", script)
+            self.assertIn("resolve-run-image.py", script)
+        for name in ("deploy-backend", "deploy-web"):
+            self.assertIn(".github/scripts/resolve-run-image.py", workflow(name)["on"]["push"]["paths"])
+
     def test_dev_push_and_promotion_routes(self):
         web = workflow("deploy-web")
         release = workflow("release-candidate")
@@ -161,6 +180,42 @@ class WorkflowMaintenanceTests(unittest.TestCase):
             self.assertNotIn("npm run seed ||", scripts)
         self.assertIn("soak", performance["jobs"]["artillery-load-test"]["if"])
         self.assertIn("spike", performance["jobs"]["k6-stress-test"]["if"])
+
+
+class RunImageTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("run_image", ROOT / ".github/scripts/resolve-run-image.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.resolve = module.resolve
+        self.image = "gcr.io/parkpal-474417/parkpal-backend@sha256:" + "a" * 64
+        self.child = {"digest": "sha256:" + "b" * 64,
+                      "platform": {"os": "linux", "architecture": "amd64"}}
+        self.index = {"mediaType": "application/vnd.oci.image.index.v1+json",
+                      "manifests": [self.child, {"digest": "sha256:" + "c" * 64,
+                          "platform": {"os": "unknown", "architecture": "unknown"}}]}
+
+    def test_index_resolves_child_while_preserving_repository(self):
+        self.assertEqual(self.resolve(self.image, self.index), self.image.split("@")[0] + "@" + self.child["digest"])
+
+    def test_single_manifest_retains_original_digest(self):
+        for media in ("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"):
+            self.assertEqual(self.resolve(self.image, {"mediaType": media}), self.image)
+
+    def test_docker_manifest_list_resolves_child(self):
+        self.index["mediaType"] = "application/vnd.docker.distribution.manifest.list.v2+json"
+        self.assertTrue(self.resolve(self.image, self.index).endswith(self.child["digest"]))
+
+    def test_missing_ambiguous_or_invalid_platform_fails_closed(self):
+        for children in ([], [self.child, self.child], [dict(self.child, digest="latest")]):
+            with self.subTest(children=children), self.assertRaises(ValueError):
+                self.resolve(self.image, dict(self.index, manifests=children))
+
+    def test_mutable_input_and_unknown_manifest_fail_closed(self):
+        with self.assertRaises(ValueError):
+            self.resolve("gcr.io/parkpal-474417/parkpal-backend:latest", self.index)
+        with self.assertRaises(ValueError):
+            self.resolve(self.image, {"mediaType": "unknown"})
 
 
 if __name__ == "__main__":
