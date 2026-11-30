@@ -5,7 +5,7 @@ const express = require('express');
 const cors = require('cors');
 const http = require('http');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { apiRateLimit } = require('./middleware/apiRateLimit');
 const { authRateLimit } = require('./middleware/authRateLimit');
 const morgan = require('morgan');
 const swaggerUi = require('swagger-ui-express');
@@ -39,63 +39,6 @@ secretManager.initialize();
 // CD Pipeline: Database URL v4 with TCP connection
 logger.logStartup();
 printEnvironmentSummary();
-
-// Rate limiting configuration
-const mapDiscoveryReadPaths = new Set([
-  '/v1/marketplace/search',
-  '/v1/marketplace/discovery/candidates',
-  '/marketplace/search',
-  '/marketplace/discovery/candidates',
-  '/api/v1/marketplace/search',
-  '/api/v1/marketplace/discovery/candidates',
-  '/api/marketplace/search',
-  '/api/marketplace/discovery/candidates',
-]);
-
-const googleDestinationReadPaths = new Set([
-  '/v1/marketplace/places/autocomplete',
-  '/v1/marketplace/places/resolve',
-]);
-
-const isMapDiscoveryRead = (req) =>
-  (['GET', 'HEAD', 'OPTIONS'].includes(req.method) && mapDiscoveryReadPaths.has(req.path)) ||
-  (req.method === 'POST' && googleDestinationReadPaths.has(req.path));
-
-const apiReadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1200, // Normal browsing can issue repeated read bursts across screens
-  message: { error: 'Too many read requests from this IP, please try again later.' },
-  standardHeaders: true, // Return rate limit info in `RateLimit-*` headers
-  legacyHeaders: false, // Disable `X-RateLimit-*` headers
-});
-
-const apiMapDiscoveryReadLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 2400,
-  message: { error: 'Map refreshes are busy. Please wait a moment and try again.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const apiWriteLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Keep write traffic tighter than read-only API browsing
-  message: { error: 'Too many requests from this IP, please try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-const apiMethodLimiter = (req, res, next) => {
-  if (isMapDiscoveryRead(req)) {
-    return apiMapDiscoveryReadLimiter(req, res, next);
-  }
-
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
-    return apiReadLimiter(req, res, next);
-  }
-
-  return apiWriteLimiter(req, res, next);
-};
 
 const authLimiter = {
   login: authRateLimit('login'),
@@ -146,6 +89,7 @@ const corsOptions = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
+  exposedHeaders: ['Retry-After', 'RateLimit-Policy', 'RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'],
 };
 
 app.use(cors(corsOptions));
@@ -179,7 +123,7 @@ app.get('/api-docs.json', (req, res) => {
 });
 
 // Apply method-aware rate limiting to API routes
-app.use('/api/', apiMethodLimiter);
+app.use('/api/', apiRateLimit);
 
 // Routes
 const healthRoutes = require('./routes/health');

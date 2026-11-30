@@ -2,301 +2,88 @@ name: Deploy Backend to Cloud Run
 
 on:
   push:
-    branches:
-      - qa         # Auto-deploy QA environment
-      - main       # Auto-deploy production
+    branches: [dev]
     paths:
       - 'backend/**'
       - '.github/workflows/deploy-backend.yml'
-      - '.github/scripts/deploy-seed-backend.sh'
-  workflow_dispatch:  # Allow manual triggers
+      - '.github/workflows/release-candidate.yml'
+      - '.github/scripts/release-candidate.sh'
+  workflow_dispatch:
     inputs:
       environment:
-        description: 'Environment to deploy'
+        description: Environment to release from its matching protected branch
         required: true
         type: choice
-        options:
-          - development
-          - staging
-          - production
-      apply:
-        description: 'Apply the reviewed development plan and run its migration job'
-        required: false
-        type: boolean
-        default: false
-      release_evidence:
-        description: 'Required for development apply: approved release evidence URL'
+        options: [development, staging, production]
+      image:
+        description: Immutable backend image digest from the reviewed dev release
         required: false
         type: string
 
-env:
-  PROJECT_ID: parkpal-474417
-  REGION: asia-southeast1
-  SERVICE_NAME: parkpal-backend
+permissions:
+  contents: read
 
 jobs:
-  stage-seed:
-    name: Build development seed image
-    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'development' && github.ref == 'refs/heads/dev'
+  image:
+    if: github.event_name == 'push' || inputs.environment == 'development'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    outputs:
-      image: ${{ steps.image.outputs.image }}
     environment: development
-    concurrency:
-      group: parkpal-seed-backend
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
     steps:
       - uses: actions/checkout@v4
-      - name: Validate development image publisher configuration
+      - name: Validate dev source and publisher
         env:
           WIF_PROVIDER: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
-          IMAGE_SERVICE_ACCOUNT: ${{ vars.SEED_DEPLOYER_SERVICE_ACCOUNT }}
+          PUBLISHER: ${{ vars.SEED_DEPLOYER_SERVICE_ACCOUNT }}
         run: |
-          [[ "$WIF_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+$ ]] || { echo 'Missing or invalid SEED_WORKLOAD_IDENTITY_PROVIDER.' >&2; exit 1; }
-          [[ "$IMAGE_SERVICE_ACCOUNT" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.iam\.gserviceaccount\.com$ ]] || { echo 'Missing or invalid SEED_DEPLOYER_SERVICE_ACCOUNT.' >&2; exit 1; }
-      - name: Authenticate the seed deployer
-        id: seed-auth
+          [[ "$GITHUB_REF" == refs/heads/dev ]]
+          [[ "$WIF_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+$ ]]
+          [[ "$PUBLISHER" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.iam\.gserviceaccount\.com$ ]]
+      - id: publisher-auth
         uses: google-github-actions/auth@v2
         with:
-          project_id: ${{ env.PROJECT_ID }}
+          project_id: parkpal-474417
           workload_identity_provider: ${{ vars.SEED_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SEED_DEPLOYER_SERVICE_ACCOUNT }}
           token_format: access_token
           access_token_lifetime: 3300s
           create_credentials_file: false
       - uses: google-github-actions/setup-gcloud@v2
-      - name: Publish immutable seed image
+      - name: Publish immutable backend image
         id: image
         env:
-          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.seed-auth.outputs.access_token }}
+          PROJECT_ID: parkpal-474417
+          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.publisher-auth.outputs.access_token }}
         run: bash .github/scripts/deploy-seed-backend.sh
 
-  seed-infrastructure:
-    name: Plan and optionally apply development seed infrastructure
-    needs: stage-seed
-    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'development' && github.ref == 'refs/heads/dev'
+  select-image:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment != 'development'
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.select.outputs.image }}
+    steps:
+      - id: select
+        env:
+          IMAGE: ${{ inputs.image }}
+          TARGET_ENV: ${{ inputs.environment }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/qa && "$TARGET_ENV" == staging || "$GITHUB_REF" == refs/heads/main && "$TARGET_ENV" == production ]] || exit 1
+          [[ "$IMAGE" =~ ^gcr\.io/parkpal-474417/parkpal-backend@sha256:[0-9a-f]{64}$ ]] || { echo 'Select the reviewed development digest.' >&2; exit 1; }
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [image, select-image]
+    if: always() && (needs.image.result == 'success' || needs.select-image.result == 'success')
     permissions:
       contents: read
       id-token: write
-      actions: read
-    uses: ./.github/workflows/seed-infrastructure.yml
+    uses: ./.github/workflows/release-candidate.yml
     with:
-      image: ${{ needs.stage-seed.outputs.image }}
-      apply: ${{ inputs.apply }}
-      release_evidence: ${{ inputs.release_evidence }}
-
-  deploy:
-    name: Deploy to Cloud Run
-    if: github.event_name != 'workflow_dispatch' || inputs.environment != 'development'
-    runs-on: ubuntu-latest
-
-    # Set environment based on branch or manual input
-    environment:
-      name: ${{ github.event.inputs.environment || (github.ref == 'refs/heads/main' && 'production') || (github.ref == 'refs/heads/qa' && 'staging') || 'development' }}
-
-    permissions:
-      contents: read
-      id-token: write  # Required for workload identity federation
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set environment variables
-        id: env-vars
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            TARGET_ENV="${{ github.event.inputs.environment }}"
-          elif [ "${{ github.ref }}" == "refs/heads/main" ]; then
-            TARGET_ENV="production"
-          elif [ "${{ github.ref }}" == "refs/heads/qa" ]; then
-            TARGET_ENV="staging"
-          else
-            TARGET_ENV="development"
-          fi
-
-          if [ "$TARGET_ENV" == "production" ]; then
-            {
-              echo "ENVIRONMENT=production"
-              echo "SERVICE_SUFFIX=prod"
-              echo "GCS_BUCKET_NAME=parkpal-prod-photos"
-              echo "MIN_INSTANCES=1"
-              echo "MAX_INSTANCES=100"
-              echo "MEMORY=1Gi"
-              echo "CPU=2"
-            } >> "$GITHUB_OUTPUT"
-          elif [ "$TARGET_ENV" == "staging" ]; then
-            {
-              echo "ENVIRONMENT=staging"
-              echo "SERVICE_SUFFIX=staging"
-              echo "GCS_BUCKET_NAME=parkpal-dev-photos"
-              echo "MIN_INSTANCES=0"
-              echo "MAX_INSTANCES=10"
-              echo "MEMORY=512Mi"
-              echo "CPU=1"
-            } >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo "ENVIRONMENT=development"
-              echo "SERVICE_SUFFIX=dev"
-              echo "GCS_BUCKET_NAME=parkpal-dev-photos"
-              echo "MIN_INSTANCES=0"
-              echo "MAX_INSTANCES=1"
-              echo "MEMORY=512Mi"
-              echo "CPU=1"
-            } >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
-
-      - name: Validate Places rollout configuration
-        env:
-          GOOGLE_PLACES_SECRET_VERSION: ${{ vars.GOOGLE_PLACES_SECRET_VERSION }}
-        run: |
-          if [[ -n "$GOOGLE_PLACES_SECRET_VERSION" && ! "$GOOGLE_PLACES_SECRET_VERSION" =~ ^[1-9][0-9]*$ ]]; then
-            echo "GOOGLE_PLACES_SECRET_VERSION must be a numbered Secret Manager version." >&2
-            exit 1
-          fi
-
-      - name: Configure Docker for GCR
-        run: |
-          gcloud auth configure-docker
-
-      - name: Build Docker image
-        run: |
-          cd backend
-          docker build \
-            -f Dockerfile.production \
-            -t gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }} \
-            -t gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ steps.env-vars.outputs.ENVIRONMENT }}-latest \
-            .
-
-      - name: Push Docker image to GCR
-        run: |
-          docker push gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
-          docker push gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ steps.env-vars.outputs.ENVIRONMENT }}-latest
-
-      - name: Resolve immutable image digest
-        id: image
-        run: |
-          image="gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}"
-          digest=$(gcloud container images describe "$image:${{ github.sha }}" --format='value(image_summary.digest)')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid backend image digest' >&2; exit 1; }
-          echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Run database migrations
-        run: |
-          gcloud run jobs create ${{ env.SERVICE_NAME }}-migrate-${{ steps.env-vars.outputs.SERVICE_SUFFIX }}-${{ github.run_number }} \
-            --image ${{ steps.image.outputs.image }} \
-            --region ${{ env.REGION }} \
-            --set-secrets DATABASE_URL=DATABASE_URL:latest \
-            --set-cloudsql-instances ${{ env.PROJECT_ID }}:${{ env.REGION }}:parkpal-db \
-            --service-account parkpal-backend-service@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
-            --execute-now \
-            --wait \
-            --command "node" \
-            --args "scripts/migrate-databases.js,--app-only" \
-            --project ${{ env.PROJECT_ID }}
-
-      - name: Deploy to Cloud Run
-        env:
-          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
-          GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
-          APPLE_WEB_CLIENT_ID: ${{ vars.APPLE_WEB_CLIENT_ID }}
-          FACEBOOK_APP_ID: ${{ vars.FACEBOOK_APP_ID }}
-          FACEBOOK_APP_SECRET_NAME: ${{ vars.FACEBOOK_APP_SECRET_NAME }}
-          # Set per GitHub environment after verifying the Cloud Run egress allowlist.
-          GOOGLE_PLACES_SECRET_VERSION: ${{ vars.GOOGLE_PLACES_SECRET_VERSION }}
-        run: |
-          SECRET_BINDINGS="DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest,ADMIN_MFA_ENCRYPTION_KEY=ADMIN_MFA_ENCRYPTION_KEY:latest,REDIS_URL=REDIS_URL:latest,PAYMONGO_SECRET_KEY=PAYMONGO_SECRET_KEY:latest,PAYMONGO_PUBLIC_KEY=PAYMONGO_PUBLIC_KEY:latest,GOOGLE_MAPS_API_KEY=GOOGLE_MAPS_API_KEY:latest,RESEND_API_KEY=RESEND_API_KEY:latest"
-          if [ -n "$GOOGLE_PLACES_SECRET_VERSION" ]; then
-            SECRET_BINDINGS="$SECRET_BINDINGS,GOOGLE_PLACES_API_KEY=google-places-api-key:$GOOGLE_PLACES_SECRET_VERSION"
-          fi
-          if [ -n "$FACEBOOK_APP_SECRET_NAME" ]; then
-            SECRET_BINDINGS="$SECRET_BINDINGS,FACEBOOK_APP_SECRET=$FACEBOOK_APP_SECRET_NAME:latest"
-          fi
-          gcloud run deploy ${{ env.SERVICE_NAME }}-${{ steps.env-vars.outputs.SERVICE_SUFFIX }} \
-            --image ${{ steps.image.outputs.image }} \
-            --region ${{ env.REGION }} \
-            --platform managed \
-            --allow-unauthenticated \
-            --service-account parkpal-backend-service@${{ env.PROJECT_ID }}.iam.gserviceaccount.com \
-            --add-cloudsql-instances ${{ env.PROJECT_ID }}:${{ env.REGION }}:parkpal-db \
-            --set-env-vars "NODE_ENV=${{ steps.env-vars.outputs.ENVIRONMENT }},KNOWLEDGE_ENABLED=false,GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCS_BUCKET_NAME=${{ steps.env-vars.outputs.GCS_BUCKET_NAME }},GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID,GOOGLE_WEB_CLIENT_ID=$GOOGLE_WEB_CLIENT_ID,APPLE_WEB_CLIENT_ID=$APPLE_WEB_CLIENT_ID,FACEBOOK_APP_ID=$FACEBOOK_APP_ID" \
-            --set-secrets "$SECRET_BINDINGS" \
-            --min-instances ${{ steps.env-vars.outputs.MIN_INSTANCES }} \
-            --max-instances ${{ steps.env-vars.outputs.MAX_INSTANCES }} \
-            --memory ${{ steps.env-vars.outputs.MEMORY }} \
-            --cpu ${{ steps.env-vars.outputs.CPU }} \
-            --timeout 300 \
-            --concurrency 80 \
-            --project ${{ env.PROJECT_ID }}
-          if [ -n "$GOOGLE_PLACES_SECRET_VERSION" ]; then
-            echo "**Places secret:** google-places-api-key:$GOOGLE_PLACES_SECRET_VERSION" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Get service URL
-        id: get-url
-        run: |
-          SERVICE_URL=$(gcloud run services describe ${{ env.SERVICE_NAME }}-${{ steps.env-vars.outputs.SERVICE_SUFFIX }} \
-            --region ${{ env.REGION }} \
-            --project ${{ env.PROJECT_ID }} \
-            --format='value(status.url)')
-          echo "SERVICE_URL=$SERVICE_URL" >> "$GITHUB_OUTPUT"
-          {
-            echo "### 🚀 Deployment Successful!"
-            echo ""
-            echo "**Environment:** ${{ steps.env-vars.outputs.ENVIRONMENT }}"
-            echo "**Service URL:** $SERVICE_URL"
-            echo "**Image:** ${{ steps.image.outputs.image }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Health check
-        run: |
-          echo "Waiting 30s for service to be ready..."
-          sleep 30
-
-          HEALTH_URL="${{ steps.get-url.outputs.SERVICE_URL }}/health"
-          echo "Testing health endpoint: $HEALTH_URL"
-
-          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" $HEALTH_URL || echo "000")
-
-          if [ "$RESPONSE" == "200" ]; then
-            echo "✅ Health check passed!"
-            echo "**Health Check:** ✅ Passed (HTTP 200)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "⚠️ Health check returned: $RESPONSE"
-            echo "**Health Check:** ⚠️ Warning (HTTP $RESPONSE)" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
-      - name: Comment on PR (if applicable)
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `### 🚀 Backend Deployed to ${{ steps.env-vars.outputs.ENVIRONMENT }}
-
-              **Service URL:** ${{ steps.get-url.outputs.SERVICE_URL }}
-              **Image:** \`gcr.io/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}:${{ github.sha }}\`
-
-              Test the deployment:
-              \`\`\`bash
-              curl ${{ steps.get-url.outputs.SERVICE_URL }}/health
-              \`\`\`
-              `
-            })
+      component: backend
+      environment: ${{ inputs.environment || 'development' }}
+      image: ${{ needs.image.outputs.image || needs.select-image.outputs.image }}
+      source_sha: ${{ github.sha }}
