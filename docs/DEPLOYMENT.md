@@ -1,5 +1,10 @@
 # ParkPal Deployment Guide
 
+For the current 24-hour demo preview and guarded dev release, use the
+[dev preview release runbook](DEV_PREVIEW_RELEASE.md). The seed instructions
+below describe a separate unfinished infrastructure design and must not be
+applied to the demo service.
+
 ## Table of Contents
 
 1. [Development seed runbook](#development-seed-runbook)

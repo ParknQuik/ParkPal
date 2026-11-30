@@ -36,5 +36,6 @@ jobs:
       - name: Test workflow and staging contracts
         run: |
           python3 .github/scripts/test-seed-workflows.py
+          python3 .github/scripts/test-release-candidate.py
           python3 .github/scripts/test-seed-staging.py
           node --test test-automator/scripts/test-report.test.js

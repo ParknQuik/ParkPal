@@ -1,0 +1,146 @@
+name: Release Cloud Run candidate
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string
+      image:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      revision: ${{ steps.candidate.outputs.revision }}
+      tag: ${{ steps.candidate.outputs.tag }}
+    concurrency:
+      group: release-${{ inputs.environment }}-${{ inputs.component }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Validate release target and prerequisites
+        env:
+          COMPONENT: ${{ inputs.component }}
+          TARGET_ENV: ${{ inputs.environment }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_IMAGE: ${{ inputs.image }}
+          TARGET_PROJECT: ${{ inputs.environment == 'development' && 'parkpal-474417' || vars.RELEASE_PROJECT_ID }}
+          WIF_PROVIDER: ${{ inputs.environment == 'development' && 'projects/242395665565/locations/global/workloadIdentityPools/parkpal-seed-preview/providers/github-dev' || vars.RUN_WORKLOAD_IDENTITY_PROVIDER }}
+          DEPLOYER: ${{ inputs.environment == 'development' && 'parkpal-dev-run-deployer@parkpal-474417.iam.gserviceaccount.com' || vars.RUN_DEPLOYER_SERVICE_ACCOUNT }}
+          LEGACY_WEB_KEY: ${{ secrets.GCP_SA_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$COMPONENT" == backend || "$COMPONENT" == web ]]
+          [[ "$SOURCE_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || { echo 'Source commit mismatch.' >&2; exit 1; }
+          [[ "$RELEASE_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || exit 1
+          case "$TARGET_ENV:$GITHUB_REF" in
+            development:refs/heads/dev) [[ "$TARGET_PROJECT" == parkpal-474417 ]] ;;
+            staging:refs/heads/qa|production:refs/heads/main) [[ -n "$TARGET_PROJECT" && "$TARGET_PROJECT" != parkpal-474417 ]] ;;
+            *) echo 'Environment and ref mismatch.' >&2; exit 1 ;;
+          esac
+          if [[ "$COMPONENT" == backend || "$TARGET_ENV" != development ]]; then
+            [[ "$WIF_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+$ ]]
+            [[ "$DEPLOYER" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.iam\.gserviceaccount\.com$ ]]
+          else
+            [[ -n "$LEGACY_WEB_KEY" ]] || { echo 'Development web publisher key missing.' >&2; exit 1; }
+          fi
+      - name: Authenticate scoped Run deployer
+        if: inputs.component == 'backend' || inputs.environment != 'development'
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ inputs.environment == 'development' && 'parkpal-474417' || vars.RELEASE_PROJECT_ID }}
+          workload_identity_provider: ${{ inputs.environment == 'development' && 'projects/242395665565/locations/global/workloadIdentityPools/parkpal-seed-preview/providers/github-dev' || vars.RUN_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ inputs.environment == 'development' && 'parkpal-dev-run-deployer@parkpal-474417.iam.gserviceaccount.com' || vars.RUN_DEPLOYER_SERVICE_ACCOUNT }}
+      - name: Authenticate existing development web deployer
+        if: inputs.component == 'web' && inputs.environment == 'development'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Stage, check, and promote the candidate
+        id: candidate
+        env:
+          RELEASE_COMPONENT: ${{ inputs.component }}
+          TARGET_ENV: ${{ inputs.environment }}
+          RELEASE_PROJECT: ${{ inputs.environment == 'development' && 'parkpal-474417' || vars.RELEASE_PROJECT_ID }}
+          RELEASE_REGION: ${{ inputs.environment == 'development' && 'asia-southeast1' || vars.RELEASE_REGION }}
+          RELEASE_IMAGE: ${{ inputs.image }}
+          RELEASE_SHA: ${{ inputs.source_sha }}
+          BACKEND_SERVICE: ${{ inputs.environment == 'development' && 'parkpal-backend-dev' || vars.RELEASE_BACKEND_SERVICE }}
+          WEB_SERVICE: ${{ inputs.environment == 'development' && 'parkpal-web-dev' || vars.RELEASE_WEB_SERVICE }}
+          RELEASE_EXPECTED_SQL_INSTANCE: ${{ inputs.environment == 'development' && 'parkpal-474417:asia-southeast1:parkpal-demo-db' || vars.RELEASE_SQL_INSTANCE }}
+          RELEASE_STAGE_ONLY: ${{ inputs.environment != 'development' }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_REGION" =~ ^[a-z]+-[a-z0-9]+[0-9]$ ]] || { echo 'Release region not configured.' >&2; exit 1; }
+          [[ "$TARGET_ENV" != development || "$RELEASE_REGION" == asia-southeast1 ]] || exit 1
+          if [[ "$RELEASE_COMPONENT" == backend ]]; then
+            RELEASE_SERVICE="$BACKEND_SERVICE"
+          else
+            RELEASE_SERVICE="$WEB_SERVICE"
+          fi
+          [[ -n "$RELEASE_SERVICE" ]] || exit 1
+          export RELEASE_SERVICE
+          bash .github/scripts/release-candidate.sh
+
+  promotion:
+    if: inputs.environment != 'development'
+    needs: release
+    runs-on: ubuntu-latest
+    environment: ${{ format('{0}-promotion', inputs.environment) }}
+    concurrency:
+      group: release-promotion-${{ inputs.environment }}-${{ inputs.component }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Require protected promotion gate
+        env:
+          GATE_ENABLED: ${{ vars.PROMOTION_GATE_ENABLED }}
+          TARGET_PROJECT: ${{ vars.RELEASE_PROJECT_ID }}
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          [[ "$GATE_ENABLED" == true ]] || { echo 'Promotion gate is not provisioned.' >&2; exit 1; }
+          [[ -n "$TARGET_PROJECT" && "$TARGET_PROJECT" != parkpal-474417 ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" && "$GITHUB_SHA" == "$EXPECTED_SHA" ]]
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: ${{ vars.RELEASE_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.RUN_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.RUN_DEPLOYER_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Recheck reviewed candidate and promote
+        env:
+          RELEASE_COMPONENT: ${{ inputs.component }}
+          RELEASE_PROJECT: ${{ vars.RELEASE_PROJECT_ID }}
+          RELEASE_REGION: ${{ vars.RELEASE_REGION }}
+          RELEASE_IMAGE: ${{ inputs.image }}
+          RELEASE_SHA: ${{ inputs.source_sha }}
+          RELEASE_SERVICE: ${{ inputs.component == 'backend' && vars.RELEASE_BACKEND_SERVICE || vars.RELEASE_WEB_SERVICE }}
+          RELEASE_EXPECTED_SQL_INSTANCE: ${{ vars.RELEASE_SQL_INSTANCE }}
+          RELEASE_EXISTING_REVISION: ${{ needs.release.outputs.revision }}
+          RELEASE_EXISTING_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          [[ -n "$RELEASE_SERVICE" && -n "$RELEASE_REGION" && -n "$RELEASE_EXISTING_REVISION" ]] || exit 1
+          bash .github/scripts/release-candidate.sh

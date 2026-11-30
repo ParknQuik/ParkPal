@@ -23,8 +23,8 @@ if [[ ! "$image" =~ ^gcr\.io/$PROJECT_ID/parkpal-backend@sha256:[0-9a-f]{64}$ ]]
 fi
 printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
 {
-  printf '### Seed image ready for infrastructure review\n\n'
+  printf '### Backend image ready for release review\n\n'
   printf -- '- Image `%s`\n' "$image"
   printf -- '- Source `%s`\n' "$GITHUB_SHA"
-  printf 'This run passes the digest to Seed Infrastructure for planning. OpenTofu owns services, migration job, traffic and Scheduler.\n'
+  printf 'This run passes the immutable digest to the guarded Cloud Run candidate release.\n'
 } >> "$GITHUB_STEP_SUMMARY"

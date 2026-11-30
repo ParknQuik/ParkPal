@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Exercise candidate staging and promotion without cloud access."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+IMAGE = "gcr.io/parkpal-474417/parkpal-backend@sha256:" + "b" * 64
+SHA = "a" * 40
+SQL = "parkpal-474417:asia-southeast1:parkpal-demo-db"
+
+FAKE_GCLOUD = """#!/usr/bin/env python3
+import json, os, pathlib, sys
+state_path = pathlib.Path(os.environ['FAKE_STATE'])
+state = state_path.read_text()
+args = sys.argv[1:]
+if args[:3] == ['run', 'services', 'describe']:
+    if '--format=value(status.url)' in args:
+        print('https://stable.example')
+    else:
+        stable = {'revisionName': 'prior', 'percent': 100}
+        candidate = {'revisionName': 'candidate-rev', 'tag': 'candidate-' + 'a' * 12, 'url': 'https://candidate.example'}
+        if state == 'initial':
+            traffic = [stable]
+        elif state == 'staged':
+            traffic = [stable, candidate]
+        elif state == 'promoted':
+            traffic = [dict(candidate, percent=100)]
+        else:
+            traffic = [{'revisionName': 'candidate-rev', 'percent': 100}]
+        print(json.dumps({
+            'metadata': {'annotations': {'run.googleapis.com/maxScale': '2'}},
+            'spec': {'template': {'metadata': {'annotations': {'run.googleapis.com/cloudsql-instances': os.environ['RELEASE_EXPECTED_SQL_INSTANCE']}},
+                    'spec': {'containers': [{'env': [{'name': 'DATABASE_URL'}, {'name': 'REDIS_URL'}]}]}}},
+            'status': {'url': 'https://stable.example', 'traffic': traffic}
+        }))
+elif args[:3] == ['run', 'revisions', 'describe']:
+    print(json.dumps({'metadata': {'annotations': {
+        'autoscaling.knative.dev/maxScale': '1',
+        'run.googleapis.com/cloudsql-instances': os.environ['RELEASE_EXPECTED_SQL_INSTANCE']
+    }}, 'spec': {'containers': [{'image': os.environ['RELEASE_IMAGE']}]}}))
+elif args[:2] == ['run', 'deploy']:
+    state_path.write_text('staged')
+elif args[:3] == ['run', 'services', 'update-traffic']:
+    if '--remove-tags' in args:
+        state_path.write_text('cleaned')
+    elif '--to-revisions' in args:
+        state_path.write_text('promoted')
+    else:
+        sys.exit(2)
+else:
+    print(args, file=sys.stderr)
+    sys.exit(2)
+"""
+
+
+class ReleaseCandidateTests(unittest.TestCase):
+    def run_release(self, stage_only):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "gcloud").write_text(FAKE_GCLOUD)
+            (root / "gcloud").chmod(0o755)
+            (root / "curl").write_text("#!/bin/sh\nexit 0\n")
+            (root / "curl").chmod(0o755)
+            state = root / "state"
+            state.write_text("initial")
+            output = root / "output"
+            output.write_text("")
+            env = dict(os.environ, PATH=directory + ":" + os.environ["PATH"],
+                       FAKE_STATE=str(state), GITHUB_OUTPUT=str(output),
+                       RELEASE_COMPONENT="backend", RELEASE_PROJECT="parkpal-474417",
+                       RELEASE_REGION="asia-southeast1", RELEASE_SERVICE="parkpal-backend-dev",
+                       RELEASE_IMAGE=IMAGE, RELEASE_SHA=SHA,
+                       RELEASE_EXPECTED_SQL_INSTANCE=SQL,
+                       RELEASE_STAGE_ONLY=str(stage_only).lower())
+            result = subprocess.run(["bash", str(ROOT / ".github/scripts/release-candidate.sh")],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if stage_only:
+                self.assertEqual(state.read_text(), "staged")
+                self.assertIn("revision=candidate-rev", output.read_text())
+            else:
+                self.assertEqual(state.read_text(), "cleaned")
+
+    def test_stages_without_moving_traffic(self):
+        self.run_release(True)
+
+    def test_promotes_only_after_candidate_health(self):
+        self.run_release(False)
+
+
+if __name__ == "__main__":
+    unittest.main()

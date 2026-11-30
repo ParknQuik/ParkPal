@@ -170,7 +170,9 @@ jobs:
 
   apply:
     needs: plan
-    if: inputs.apply && inputs.release_evidence != '' && github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'development' && github.ref == 'refs/heads/dev'
+    # Unset for the demo. Enable only after removing this stack's overlapping
+    # ownership of parkpal-backend-dev and reviewing a new saved plan.
+    if: vars.SEED_INFRA_APPLY_ENABLED == 'true' && inputs.apply && inputs.release_evidence != '' && github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'development' && github.ref == 'refs/heads/dev'
     environment: development-infrastructure
     runs-on: ubuntu-latest
     timeout-minutes: 60

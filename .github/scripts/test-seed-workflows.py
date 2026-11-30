@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Check the parsed deployment contract and exercise the migration shell step."""
+"""Check release routing and the disabled seed apply contract."""
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -26,120 +25,43 @@ seed = workflow("seed-infrastructure")
 jobs = deploy["jobs"]
 plan = seed["jobs"]["plan"]
 apply = seed["jobs"]["apply"]
-manual_dev = "github.event_name == 'workflow_dispatch' && inputs.environment == 'development' && github.ref == 'refs/heads/dev'"
-called_dev = manual_dev.replace("inputs.environment", "github.event.inputs.environment")
 
 
 class DeploymentTests(unittest.TestCase):
-    def test_routes(self):
-        self.assertEqual(set(deploy["on"]), {"workflow_dispatch", "push"})
-        self.assertEqual(set(deploy["on"]["push"]["branches"]), {"qa", "main"})
-        self.assertEqual(jobs["stage-seed"]["if"], manual_dev)
-        self.assertEqual(jobs["seed-infrastructure"]["if"], manual_dev)
-        self.assertEqual(plan["if"], called_dev)
-        self.assertEqual(jobs["deploy"]["if"], "github.event_name != 'workflow_dispatch' || inputs.environment != 'development'")
-        steps = [step.get("name") for step in jobs["deploy"]["steps"]]
-        self.assertLess(steps.index("Run database migrations"), steps.index("Deploy to Cloud Run"))
-        self.assertEqual(seed["jobs"]["validate-pr"]["if"], "github.event_name == 'pull_request'")
+    def test_dev_push_and_promotion_routes(self):
+        web = workflow("deploy-web")
+        release = workflow("release-candidate")
+        self.assertEqual(deploy["on"]["push"]["branches"], ["dev"])
+        self.assertEqual(web["on"]["push"]["branches"], ["dev"])
+        self.assertEqual(jobs["release"]["uses"], "./.github/workflows/release-candidate.yml")
+        self.assertEqual(web["jobs"]["release"]["uses"], "./.github/workflows/release-candidate.yml")
+        self.assertEqual(release["jobs"]["release"]["environment"], "${{ inputs.environment }}")
+        self.assertIn("vars.SEED_INFRA_APPLY_ENABLED == 'true'", apply["if"])
 
-    def test_route_matrix(self):
-        def enabled(expression, event, ref, environment, approved=False):
-            values = {
-                "github.event_name": event, "github.ref": ref,
-                "github.event.inputs.environment": environment, "inputs.environment": environment,
-                "inputs.apply": approved, "inputs.release_evidence": "https://example.test/review" if approved else "",
-            }
-            for name, value in values.items():
-                expression = expression.replace(name, repr(value))
-            return bool(eval(expression.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}}))
+    def test_release_is_immutable_and_fail_closed(self):
+        release = workflow("release-candidate")
+        steps = release["jobs"]["release"]["steps"]
+        checkout = next(step for step in steps if step.get("uses") == "actions/checkout@v4")
+        self.assertEqual(checkout["with"]["ref"], "${{ inputs.source_sha }}")
+        validation = next(step for step in steps if step.get("name") == "Validate release target and prerequisites")
+        self.assertIn('"$SOURCE_SHA" == "$GITHUB_SHA"', validation["run"])
+        self.assertIn("Environment and ref mismatch", validation["run"])
+        auth = next(step for step in steps if step.get("name") == "Authenticate scoped Run deployer")
+        self.assertEqual(auth["uses"], "google-github-actions/auth@v2")
+        self.assertNotIn("GCP_SA_KEY", str(auth))
+        script = (ROOT / ".github/scripts/release-candidate.sh").read_text()
+        for token in ("--no-traffic", "--max-instances 1", "--max 2",
+                      "/health/ready", "--to-revisions", "prior_revision=100",
+                      "parkpal-demo-db"):
+            if token == "parkpal-demo-db":
+                self.assertIn(token, str(release))
+            else:
+                self.assertIn(token, script)
 
-        for event, ref, environment, approved, expected in [
-            ("workflow_dispatch", "refs/heads/dev", "development", False, (True, True, False, False)),
-            ("workflow_dispatch", "refs/heads/dev", "development", True, (True, True, True, False)),
-            ("push", "refs/heads/dev", "", False, (False, False, False, False)),
-            ("push", "refs/heads/qa", "", False, (False, False, False, True)),
-            ("push", "refs/heads/main", "", False, (False, False, False, True)),
-            ("workflow_dispatch", "refs/heads/dev", "staging", False, (False, False, False, True)),
-            ("workflow_dispatch", "refs/heads/main", "production", False, (False, False, False, True)),
-        ]:
-            triggered = event != "push" or ref.split("/")[-1] in deploy["on"]["push"]["branches"]
-            actual = tuple(triggered and enabled(job["if"], event, ref, environment, approved)
-                           for job in (jobs["stage-seed"], plan, apply, jobs["deploy"]))
-            with self.subTest(event=event, ref=ref, environment=environment, approved=approved):
-                self.assertEqual(actual, expected)
-
-    def test_digest_and_permissions(self):
-        caller = jobs["seed-infrastructure"]
-        self.assertEqual(caller["needs"], "stage-seed")
-        self.assertEqual(caller["uses"], "./.github/workflows/seed-infrastructure.yml")
-        self.assertEqual(jobs["stage-seed"]["outputs"]["image"], "${{ steps.image.outputs.image }}")
-        publisher = next(s for s in jobs["stage-seed"]["steps"] if s.get("id") == "image")
-        self.assertEqual(publisher["run"], "bash .github/scripts/deploy-seed-backend.sh")
-        self.assertEqual(caller["with"], dict(image="${{ needs.stage-seed.outputs.image }}",
-                         apply="${{ inputs.apply }}", release_evidence="${{ inputs.release_evidence }}"))
-        for job in (caller, plan, apply):
-            self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "id-token": "write"})
-
-    def test_preview_and_protected_apply(self):
-        for trigger in (deploy["on"]["workflow_dispatch"], seed["on"]["workflow_call"]):
-            self.assertIs(trigger["inputs"]["apply"]["default"], False)
-        self.assertEqual(apply["if"], "inputs.apply && inputs.release_evidence != '' && " + called_dev)
-        self.assertEqual(apply["needs"], "plan")
-        self.assertEqual(apply["environment"], "development-infrastructure")
-        upload = plan["steps"][-1]
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
-        download = next(s for s in apply["steps"] if s.get("uses") == "actions/download-artifact@v4")
-        artifact = "seed-plan-${{ github.run_id }}-${{ github.run_attempt }}"
-        self.assertEqual(upload["with"]["name"], artifact)
-        self.assertEqual(download["with"]["name"], artifact)
-        self.assertIn("infra/dev-seed/seed.tfplan", upload["with"]["path"].splitlines())
-        names = [s.get("name") for s in apply["steps"]]
-        self.assertLess(names.index("Apply the reviewed saved plan"), names.index("Execute managed seed migration"))
-        self.assertIn("tofu apply -input=false -lock-timeout=5m seed.tfplan",
-                      apply["steps"][names.index("Apply the reviewed saved plan")]["run"])
-
-    def test_preview_skips_missing_apply_prerequisites(self):
-        protection = next(s for s in plan["steps"] if s.get("name") == "Verify apply environment protection")
-        self.assertEqual(protection["if"], "inputs.apply")
-        initialize = next(s for s in plan["steps"] if s.get("name") == "Initialize and validate")
-        script = initialize["run"]
-        self.assertIn('if [[ "$APPLY_REQUESTED" == true ]]; then', script)
-        self.assertEqual(script.count('gcloud secrets versions describe'), 2)
-        self.assertIn('[[ "$version" =~ ^[1-9][0-9]*$ ]]', script)
-        self.assertEqual(initialize["env"]["APPLY_REQUESTED"], "${{ inputs.apply }}")
-        save = next(s for s in plan["steps"] if s.get("name") == "Save plan and enforce seed boundaries")
-        self.assertIn("DESIGN-REVIEW PREVIEW ONLY: NOT APPLICABLE", save["run"])
-
-        # Run the actual pre-plan shell gate with an existing bucket but no seed secrets.
-        preplan = script.split('jq --arg image', 1)[0]
-        names = re.search(r'required_secrets=\(([^)]+)\)', preplan).group(1).split()
-        inputs = json.dumps({"secret_versions": {name: "1" for name in names}})
-        with tempfile.TemporaryDirectory() as directory:
-            fake = Path(directory, "gcloud")
-            fake.write_text('#!/bin/sh\ncase "$1 $2 $3" in\n"storage buckets describe") exit 0;;\n"secrets versions describe") exit 1;;\n*) exit 99;;\nesac\n')
-            fake.chmod(0o755)
-            for requested, expected in (("false", 0), ("true", 1)):
-                result = subprocess.run(["bash", "-e", "-c", preplan], cwd=directory,
-                                        env=dict(os.environ, PATH=directory + ':' + os.environ['PATH'],
-                                                 WIF_PROVIDER='projects/1/locations/global/workloadIdentityPools/p/providers/p',
-                                                 PLAN_SERVICE_ACCOUNT='plan@example.test', STATE_BUCKET='state',
-                                                 SEED_INPUTS=inputs,
-                                                 IMAGE_DIGEST='gcr.io/parkpal-474417/parkpal-backend@sha256:' + 'a' * 64,
-                                                 APPLY_REQUESTED=requested), capture_output=True)
-                self.assertEqual(result.returncode, expected, result.stderr.decode())
-
-    def test_migration_outcome(self):
-        step = next(s for s in apply["steps"] if s.get("name") == "Execute managed seed migration")
-        self.assertFalse(step.get("continue-on-error"))
-        with tempfile.TemporaryDirectory() as directory:
-            summary = Path(directory, "summary")
-            for status, message in [(0, "successfully"), (1, "failed")]:
-                summary.write_text("")
-                fake = 'gcloud() { [[ "$*" == "run jobs execute parkpal-seed-migrate --wait --region=asia-southeast1 --project=parkpal-474417" ]] || return 2; return "$STATUS"; }'
-                result = subprocess.run(["bash", "-ec", fake + "\n" + step["run"]],
-                                        env=dict(os.environ, STATUS=str(status), GITHUB_STEP_SUMMARY=str(summary)))
-                self.assertEqual(result.returncode, status)
-                self.assertIn(message, summary.read_text())
+    def test_seed_apply_is_disabled(self):
+        self.assertIn("vars.SEED_INFRA_APPLY_ENABLED == 'true'", apply["if"])
+        self.assertNotIn("seed-infrastructure", jobs)
+        self.assertEqual(jobs["image"]["steps"][-1]["run"], "bash .github/scripts/deploy-seed-backend.sh")
 
 
 class WorkflowMaintenanceTests(unittest.TestCase):
@@ -169,10 +91,10 @@ class WorkflowMaintenanceTests(unittest.TestCase):
         self.assertIn("--run", web["run"])
 
     def test_preview_has_no_apply_or_migration(self):
-        for job in (jobs["stage-seed"], plan):
-            scripts = "\n".join(s.get("run", "") for s in job["steps"])
-            self.assertNotIn("tofu apply", scripts)
-            self.assertNotIn("gcloud run jobs execute", scripts)
+        self.assertIn("vars.SEED_INFRA_APPLY_ENABLED == 'true'", apply["if"])
+        scripts = "\n".join(s.get("run", "") for s in plan["steps"])
+        self.assertNotIn("tofu apply", scripts)
+        self.assertNotIn("gcloud run jobs execute", scripts)
         upload = plan["steps"][-1]["with"]
         self.assertEqual(set(upload["path"].splitlines()), {
             "infra/dev-seed/seed.tfplan", "infra/dev-seed/seed-plan.txt", "infra/dev-seed/seed-staging.json"})
@@ -188,8 +110,8 @@ class WorkflowMaintenanceTests(unittest.TestCase):
         steps = web["deploy"]["steps"]
         push = next(s for s in steps if s.get("id") == "image")
         self.assertIn("sha256:", push["run"])
-        deploy_step = next(s for s in steps if s.get("name") == "Deploy to Cloud Run")
-        self.assertIn("--image ${{ steps.image.outputs.image }}", deploy_step["run"])
+        self.assertEqual(web["deploy"]["outputs"]["image"], "${{ steps.image.outputs.image }}")
+        self.assertEqual(web["release"]["with"]["image"], "${{ needs.deploy.outputs.image }}")
 
     def test_mobile_and_browser_routing(self):
         mobile = workflow("mobile-eas-build")
