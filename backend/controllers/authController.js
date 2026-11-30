@@ -1,11 +1,49 @@
 const prisma = require('../config/prisma');
 const logger = require('../config/logger');
 const crypto = require('crypto');
-const { generateToken, hashPassword, comparePassword, validatePassword } = require('../services/auth');
-const { sendPasswordResetEmail } = require('../services/email');
+const { generateToken, hashPassword, comparePassword, validatePassword, createDriverSignupToken, readDriverSignupToken } = require('../services/auth');
+const { sendPasswordResetEmail, sendDriverSignupEmail } = require('../services/email');
 const { generateSecret, matchedTotpCounter, generateRecoveryCodes, encryptTotpSecret, decryptTotpSecret, hashRecoveryCode, localMfaBypass } = require('../services/adminMfa');
 const QRCode = require('qrcode');
-const { isSeedInviteOnly, assertSeedAccess } = require('../services/seedAccess');
+const { isSeedInviteOnly, isInvitedDriver, assertSeedAccess } = require('../services/seedAccess');
+
+exports.requestDriverInvitation = async (req, res) => {
+  const { email } = req.validatedData;
+  if (isInvitedDriver(email)) {
+    const existing = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true },
+    });
+    if (!existing) {
+      const token = await createDriverSignupToken(email);
+      try {
+        await sendDriverSignupEmail(email, token);
+      } catch {
+        logger.error('Driver signup invitation delivery failed');
+      }
+    }
+  }
+  res.status(202).json({ message: 'If this address is invited and needs an account, you will receive a setup link.' });
+};
+
+exports.completeDriverSignup = async (req, res) => {
+  const { token, name, password } = req.validatedData;
+  const email = await readDriverSignupToken(token);
+  const invalid = () => res.status(400).json({ error: 'This setup link is invalid, expired, or already used.' });
+  if (!isInvitedDriver(email)) return invalid();
+  const existing = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true },
+  });
+  if (existing) return invalid();
+  const validation = await validatePassword(password);
+  if (!validation.valid) return res.status(400).json({ error: validation.error });
+  try {
+    await prisma.user.create({ data: { email, name, role: 'driver', password: await hashPassword(password) } });
+  } catch (error) {
+    if (error.code === 'P2002') return invalid();
+    throw error;
+  }
+  res.status(201).json({ message: 'Your driver account is ready. Sign in to continue.' });
+};
 
 exports.register = async (req, res, next) => {
   try {

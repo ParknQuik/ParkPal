@@ -41,6 +41,12 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const config = error.config as InternalAxiosRequestConfig & RetryConfig;
 
+    // Retrying signup can send duplicate emails or repeat a completed registration.
+    // Axios errors also contain the submitted password and invitation token.
+    if (config?.url === '/auth/driver-invitation' || config?.url === '/auth/driver-setup') {
+      return Promise.reject(error);
+    }
+
     // Handle 401 Unauthorized - redirect to login
     const isPublicAuthRequest = /^\/?auth\/(login|register|google|apple|facebook)$/.test(config?.url || '');
     if (error.response?.status === 401 && !isPublicAuthRequest) {

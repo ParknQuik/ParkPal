@@ -111,6 +111,26 @@ exports.optionalAuthenticate = async (req, res, next) => {
   }
 };
 
+// A setup link must never verify as a session token.
+async function driverSignupKey() {
+  return require('crypto').createHmac('sha256', await getJwtSecret()).update('driver-signup:v1').digest();
+}
+
+exports.createDriverSignupToken = async email => jwt.sign({}, await driverSignupKey(), {
+  algorithm: 'HS256', audience: 'driver-signup', subject: email, expiresIn: '1h',
+});
+
+exports.readDriverSignupToken = async token => {
+  const key = await driverSignupKey();
+  try {
+    const claims = jwt.verify(token, key, { algorithms: ['HS256'], audience: 'driver-signup', maxAge: '1h' });
+    if (typeof claims.sub === 'string' && claims.exp) return claims.sub;
+  } catch (error) {
+    if (!(error instanceof jwt.JsonWebTokenError)) throw error;
+  }
+  return null;
+};
+
 exports.generateToken = async (user, claims = {}) => {
   const jwtSecret = await getJwtSecret();
 

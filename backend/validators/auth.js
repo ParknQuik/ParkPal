@@ -47,6 +47,13 @@ exports.registerSchema = Joi.object({
     })
 });
 
+exports.driverInviteRequestSchema = Joi.object({ email: exports.registerSchema.extract('email').trim().lowercase() });
+exports.driverSetupSchema = Joi.object({
+  token: Joi.string().max(2048).required(),
+  name: exports.registerSchema.extract('name').trim(),
+  password: exports.registerSchema.extract('password'),
+});
+
 exports.loginSchema = Joi.object({
   email: Joi.string()
     .custom((value, helpers) => {

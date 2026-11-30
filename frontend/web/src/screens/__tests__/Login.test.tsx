@@ -43,6 +43,23 @@ describe('Login Component', () => {
       expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
     });
 
+    it('requests an email setup link on the development registration tab', async () => {
+      vi.stubEnv('VITE_APP_ENV', 'development');
+      try {
+        vi.mocked(api.post).mockResolvedValueOnce({ data: { message: 'Check your mailbox.' } });
+        const user = userEvent.setup();
+        render(<Login />);
+        await user.click(screen.getByRole('tab', { name: 'Register' }));
+        expect(screen.queryByLabelText(/password/i)).toBeNull();
+        await user.type(screen.getByLabelText(/invited email address/i), 'driver@example.com');
+        await user.click(screen.getByRole('button', { name: 'Email me a setup link' }));
+        expect(api.post).toHaveBeenCalledWith('/auth/driver-invitation', { email: 'driver@example.com' });
+        expect(await screen.findByText('Check your mailbox.')).toBeInTheDocument();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should render register form when register tab is clicked', async () => {
       const user = userEvent.setup();
       render(<Login />);

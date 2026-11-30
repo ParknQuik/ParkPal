@@ -1,10 +1,13 @@
 const authController = require('../controllers/authController');
 const { authenticate } = require('../services/auth');
 const { validateBody } = require('../middleware/validation');
-const { registerSchema, loginSchema, changePasswordSchema, forgotPasswordSchema, resetPasswordSchema } = require('../validators/auth');
+const { registerSchema, loginSchema, changePasswordSchema, forgotPasswordSchema, resetPasswordSchema, driverInviteRequestSchema, driverSetupSchema } = require('../validators/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
 
 module.exports = (app, authLimiter) => {
+  app.post('/auth/driver-invitation', authLimiter.reset, validateBody(driverInviteRequestSchema), asyncHandler(authController.requestDriverInvitation));
+  app.post('/auth/driver-setup', authLimiter.register, validateBody(driverSetupSchema), asyncHandler(authController.completeDriverSignup));
+
   /**
    * @swagger
    * /api/auth/register:

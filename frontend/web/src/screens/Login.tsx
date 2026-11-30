@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { Box, TextField, Button, Typography, Container, Alert, Tab, Tabs } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
 import { loginSchema, registerSchema, LoginFormData, RegisterFormData } from '../schemas/auth.schema';
+import { DriverInvitationRequest } from './DriverSignup';
 import SocialSignIn from '../components/SocialSignIn';
 
 const Login: React.FC = () => {
@@ -126,7 +127,7 @@ const Login: React.FC = () => {
 							{isLoading ? 'Logging in...' : 'Login'}
 						</Button>
 					</Box>
-				) : (
+				) : import.meta.env.VITE_APP_ENV === 'development' ? <DriverInvitationRequest /> : (
 					<Box component="form" onSubmit={handleSubmitRegister(onRegisterSubmit)} sx={{ mt: 3 }}>
 						<TextField
 							fullWidth

@@ -11,6 +11,7 @@ import { initializePerformanceMonitoring, stopPerformanceMonitoring } from './ut
 import { Box, Button, Container, Link as MuiLink, Paper, Typography } from '@mui/material';
 
 // Lazy load screens for code splitting
+const DriverSetup = lazy(() => import('./screens/DriverSignup'));
 const Login = lazy(() => import('./screens/Login'));
 const Search = lazy(() => import('./screens/Search'));
 const MapView = lazy(() => import('./screens/MapView.jsx'));
@@ -130,6 +131,7 @@ type RoleRestrictedRoute = ScreenRoute & {
 const publicRoutes: ScreenRoute[] = [
   { path: '/', Screen: Search },
   { path: '/search', Screen: Search },
+  { path: '/driver-setup', Screen: DriverSetup },
   { path: '/login', Screen: Login },
   { path: '/settings', Screen: Settings },
   { path: '/listing/:id', Screen: ListingDetail },
