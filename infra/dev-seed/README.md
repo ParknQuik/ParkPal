@@ -26,8 +26,14 @@ no authorized networks. Fixed disk size controls automatic cost growth; disk
 pressure alerts and operator intervention are required. DB and bucket deletion
 are blocked. Review imported settings rather than accepting replacement.
 
-API and worker use request CPU, 512 MiB, zero minimum and one maximum instance
-per service and per revision; concurrency 20/1. Review capacity during staging.
+API and worker use request CPU, 512 MiB, and zero minimum instances. The API
+has a service maximum of two and a revision maximum of one; the worker has a
+service and revision maximum of one. Concurrency is 20/1. Review capacity
+during staging.
+The guarded development release script also sets the public service maximum
+to two and each new revision maximum to one. This OpenTofu root and that
+release path both write scaling on `parkpal-backend-dev`; reconcile their
+ownership before a seed apply to avoid reverting a live release setting.
 API uses all-traffic Direct VPC egress through the static NAT; worker stays private
 with authenticated Scheduler invocation. The authoritative worker IAM policy
 removes other invokers: review that change explicitly during adoption.
