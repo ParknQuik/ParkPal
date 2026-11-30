@@ -75,6 +75,8 @@ cleanup() {
 }
 trap cleanup EXIT
 if [[ -z "$RELEASE_EXISTING_REVISION" ]]; then
+  # A deploy can create a tag and still return an error. Clean up that URL.
+  candidate_created=true
   gcloud run deploy "$RELEASE_SERVICE" \
     --image "$RELEASE_IMAGE" --no-traffic --tag "$tag" \
     --min 0 --max 2 --min-instances 0 --max-instances 1 \
@@ -128,9 +130,10 @@ if [[ "$RELEASE_STAGE_ONLY" == true ]]; then
   exit 0
 fi
 
+# Traffic can move before the CLI reports an error. Always attempt rollback.
+promoted=true
 gcloud run services update-traffic "$RELEASE_SERVICE" --to-revisions "$revision=100" \
   --project "$RELEASE_PROJECT" --region "$RELEASE_REGION" --quiet
-promoted=true
 stable_url=$(gcloud run services describe "$RELEASE_SERVICE" --project "$RELEASE_PROJECT" --region "$RELEASE_REGION" --format='value(status.url)')
 curl --fail --silent --show-error --max-time 10 "$stable_url$health_path" >/dev/null
 gcloud run services update-traffic "$RELEASE_SERVICE" --remove-tags "$tag" \

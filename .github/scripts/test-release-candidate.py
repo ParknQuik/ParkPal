@@ -43,6 +43,8 @@ elif args[:3] == ['run', 'revisions', 'describe']:
     }}, 'spec': {'containers': [{'image': os.environ['RELEASE_IMAGE']}]}}))
 elif args[:2] == ['run', 'deploy']:
     state_path.write_text('staged')
+    if os.environ.get('FAKE_DEPLOY_FAIL') == '1':
+        sys.exit(1)
 elif args[:3] == ['run', 'services', 'update-traffic']:
     if '--remove-tags' in args:
         state_path.write_text('cleaned')
@@ -57,7 +59,7 @@ else:
 
 
 class ReleaseCandidateTests(unittest.TestCase):
-    def run_release(self, stage_only):
+    def run_release(self, stage_only, fail_deploy=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "gcloud").write_text(FAKE_GCLOUD)
@@ -74,9 +76,14 @@ class ReleaseCandidateTests(unittest.TestCase):
                        RELEASE_REGION="asia-southeast1", RELEASE_SERVICE="parkpal-backend-dev",
                        RELEASE_IMAGE=IMAGE, RELEASE_SHA=SHA,
                        RELEASE_EXPECTED_SQL_INSTANCE=SQL,
-                       RELEASE_STAGE_ONLY=str(stage_only).lower())
+                       RELEASE_STAGE_ONLY=str(stage_only).lower(),
+                       FAKE_DEPLOY_FAIL='1' if fail_deploy else '0')
             result = subprocess.run(["bash", str(ROOT / ".github/scripts/release-candidate.sh")],
                                     env=env, capture_output=True, text=True)
+            if fail_deploy:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(state.read_text(), "cleaned")
+                return
             self.assertEqual(result.returncode, 0, result.stderr)
             if stage_only:
                 self.assertEqual(state.read_text(), "staged")
@@ -89,6 +96,9 @@ class ReleaseCandidateTests(unittest.TestCase):
 
     def test_promotes_only_after_candidate_health(self):
         self.run_release(False)
+
+    def test_failed_deploy_removes_partial_candidate_tag(self):
+        self.run_release(False, fail_deploy=True)
 
 
 if __name__ == "__main__":
