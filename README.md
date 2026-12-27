@@ -199,6 +199,7 @@ npx prisma studio  # http://localhost:5555
 - **Backend**: `backend/PHASE_4_BETA_LAUNCH_COMPLETION.md`
 
 ### Development Guides
+- `docs/agent-knowledge/RELAY_WORKFLOW.md` - Manual Relay workflow for selected tasks
 - `backend/PASSWORD_POLICY.md` - Password requirements
 - `backend/POSTGRESQL_MIGRATION.md` - Database migration
 - `backend/API_VERSIONING_GUIDE.md` - API versioning
