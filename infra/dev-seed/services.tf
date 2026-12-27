@@ -11,7 +11,8 @@ locals {
     RESEND_API_KEY           = "parkpal-seed-resend-api-key"
     GOOGLE_MAPS_API_KEY      = "parkpal-seed-google-maps-api-key"
     SEED_INVITED_EMAILS      = "parkpal-seed-invited-emails"
-    }, lookup(var.oauth_client_ids, "FACEBOOK_APP_ID", "") != "" ? { FACEBOOK_APP_SECRET = "parkpal-seed-facebook-app-secret" } : {},
+    }, contains(keys(var.secret_versions), "parkpal-seed-redis-ca") ? { REDIS_CA = "parkpal-seed-redis-ca" } : {},
+    lookup(var.oauth_client_ids, "FACEBOOK_APP_ID", "") != "" ? { FACEBOOK_APP_SECRET = "parkpal-seed-facebook-app-secret" } : {},
   var.places_secret_version != "" ? { GOOGLE_PLACES_API_KEY = "google-places-api-key" } : {})
   worker_secrets = {
     DATABASE_URL        = "parkpal-seed-worker-database-url"
