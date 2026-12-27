@@ -42,3 +42,6 @@ When explicitly asked to start a new Codex task from a completed plan, follow
 authorize creating a task.
 
 Before committing or pushing, summarize the changes and ask for approval.
+
+After implementation, summarize the result and show up to three recommended
+next steps in priority order. If no follow-up is needed, say so.
