@@ -36,6 +36,18 @@ describe('guarded dev test account provisioning', () => {
     expect(() => assertTarget({ ...env, DATABASE_URL: `${socketUrl}-other` }, credentialPath)).toThrow('DATABASE_URL must use');
   });
 
+  it('accepts the OS temporary directory when /private/tmp is absent', () => {
+    const realpath = fs.realpathSync.bind(fs);
+    const spy = jest.spyOn(fs, 'realpathSync').mockImplementation(root => {
+      if (root === '/private/tmp') throw new Error('ENOENT');
+      return realpath(root);
+    });
+    try {
+      const socketUrl = `${targetUrl.split('?')[0]}?host=${directory}/${instance}`;
+      expect(() => assertTarget({ ...env, DATABASE_URL: socketUrl }, credentialPath)).not.toThrow();
+    } finally { spy.mockRestore(); }
+  });
+
   it('requires invite-only mode and both allowlisted emails', () => {
     expect(() => assertTarget({ ...env, SEED_INVITE_ONLY: 'false' }, credentialPath)).toThrow('SEED_INVITE_ONLY');
     expect(() => assertTarget({ ...env, SEED_INVITED_EMAILS: ACCOUNTS[0].email }, credentialPath)).toThrow('both test accounts');

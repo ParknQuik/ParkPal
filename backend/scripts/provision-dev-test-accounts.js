@@ -12,13 +12,18 @@ const ACCOUNTS = [
   { email: 'katerepizo26@gmail.com', name: 'Kate', canHost: false },
 ];
 
+function temporaryRoots() {
+  return [os.tmpdir(), '/private/tmp'].flatMap(root => {
+    try { return [fs.realpathSync(root)]; } catch { return []; }
+  });
+}
+
 function isDemoSocket(socketPath) {
   if (socketPath === `/cloudsql/${INSTANCE}`) return true;
   if (typeof socketPath !== 'string' || !path.isAbsolute(socketPath) || path.basename(socketPath) !== INSTANCE) return false;
   let directory;
   try { directory = fs.realpathSync(path.dirname(socketPath)); } catch { return false; }
-  const temporaryRoots = [os.tmpdir(), '/private/tmp'].map(root => fs.realpathSync(root));
-  return temporaryRoots.some(root => directory === root || directory.startsWith(`${root}${path.sep}`));
+  return temporaryRoots().some(root => directory === root || directory.startsWith(`${root}${path.sep}`));
 }
 
 function assertTarget(env, credentialPath) {
@@ -42,8 +47,7 @@ function assertTarget(env, credentialPath) {
     throw new Error('Provide an absolute --credentials-file path under the OS temporary directory.');
   }
   const directory = fs.realpathSync(path.dirname(credentialPath));
-  const temporaryRoots = [os.tmpdir(), '/private/tmp'].map(root => fs.realpathSync(root));
-  if (!temporaryRoots.some(root => directory === root || directory.startsWith(`${root}${path.sep}`))) {
+  if (!temporaryRoots().some(root => directory === root || directory.startsWith(`${root}${path.sep}`))) {
     throw new Error('Credential file must be outside the repository under the OS temporary directory.');
   }
   return credentialPath;
