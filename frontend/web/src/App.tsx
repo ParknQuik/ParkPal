@@ -189,6 +189,7 @@ function App() {
                 <Route path="/privacy" element={<PrivacyPolicy />} />
                 <Route path="/terms" element={<TermsOfService />} />
                 <Route path="/admin-mfa" element={<ProtectedRoute><AdminMfa /></ProtectedRoute>} />
+                <Route path="/change-password" element={<ProtectedRoute><AdminBootstrapPassword /></ProtectedRoute>} />
                 <Route path="/admin-password" element={<ProtectedRoute><AdminBootstrapPassword /></ProtectedRoute>} />
                 {renderRoutes(authenticatedRoutes, (_route, screen) => (
                   <ProtectedRoute>{screen}</ProtectedRoute>

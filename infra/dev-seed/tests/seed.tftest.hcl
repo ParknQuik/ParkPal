@@ -46,6 +46,10 @@ run "safe_seed_plan" {
     error_message = "All schedules must start paused."
   }
   assert {
+    condition     = !contains(keys(local.api_secrets), "REDIS_CA")
+    error_message = "A custom Redis CA must remain optional."
+  }
+  assert {
     condition     = !contains(keys(local.api_secrets), "GOOGLE_PLACES_API_KEY")
     error_message = "Places must not be bound before hosted verification."
   }

@@ -19,6 +19,7 @@ secret_versions = {
   parkpal-seed-admin-mfa-encryption-key = "1"
   parkpal-seed-qr-secret = "1"
   parkpal-seed-redis-url = "1"
+  # parkpal-seed-redis-ca = "1" # Only for a Redis provider with a private CA.
   parkpal-seed-paymongo-secret-key = "1"
   parkpal-seed-paymongo-public-key = "1"
   parkpal-seed-paymongo-webhook-secret = "1"

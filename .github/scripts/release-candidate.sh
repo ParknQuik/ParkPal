@@ -120,6 +120,24 @@ for attempt in {1..12}; do
   sleep 5
 done
 
+if [[ "$RELEASE_COMPONENT" == backend ]]; then
+  # Readiness checks SQL only. Require the candidate's Redis connection before
+  # it can receive stable traffic.
+  health_json=$(curl --fail --silent --show-error --max-time 10 "$candidate_url/health") || {
+    echo 'Candidate dependency health failed; stable traffic is unchanged.' >&2
+    exit 1
+  }
+  HEALTH_JSON="$health_json" python3 - <<'PY'
+import json, os, sys
+try:
+    health = json.loads(os.environ['HEALTH_JSON'])
+    if health['checks']['redis']['status'] != 'up':
+        raise ValueError('Redis is not connected')
+except (KeyError, TypeError, ValueError) as exc:
+    sys.exit(f'Candidate Redis health failed; stable traffic is unchanged: {exc}')
+PY
+fi
+
 if [[ "$RELEASE_STAGE_ONLY" == true ]]; then
   [[ -n "${GITHUB_OUTPUT:-}" ]] || exit 1
   printf 'revision=%s\ntag=%s\nurl=%s\n' "$revision" "$tag" "$candidate_url" >> "$GITHUB_OUTPUT"
