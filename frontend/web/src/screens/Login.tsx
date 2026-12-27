@@ -46,7 +46,7 @@ const Login: React.FC = () => {
 
 		try {
 			const nextStep = await login(data.email, data.password);
-			navigate(nextStep === 'password' ? '/admin-password' : nextStep === 'mfa' ? '/admin-mfa' : (new URLSearchParams(location.search).get('returnTo') || '/'), { replace: true });
+			navigate(nextStep === 'password' ? '/change-password' : nextStep === 'mfa' ? '/admin-mfa' : (new URLSearchParams(location.search).get('returnTo') || '/'), { replace: true });
 		} catch (err) {
 			setError(err instanceof Error ? err.message : 'Login failed');
 		}
@@ -67,7 +67,7 @@ const Login: React.FC = () => {
 		setError('');
 		try {
 			const nextStep = await socialLogin(provider, token, profile);
-			if (nextStep === 'password') { navigate('/admin-password', { replace: true }); return; }
+			if (nextStep === 'password') { navigate('/change-password', { replace: true }); return; }
 			if (nextStep === 'mfa') { navigate('/admin-mfa', { replace: true }); return; }
 			const returnTo = new URLSearchParams(location.search).get('returnTo');
 			navigate(returnTo?.startsWith('/') && !returnTo.startsWith('//') ? returnTo : '/', { replace: true });
