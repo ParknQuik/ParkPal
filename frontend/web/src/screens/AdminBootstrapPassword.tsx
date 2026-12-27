@@ -16,14 +16,16 @@ export default function AdminBootstrapPassword() {
     try {
       await api.put('/auth/password', { oldPassword, newPassword });
       if (user) updateUser({ ...user, mustChangePassword: false });
-      navigate(sessionStorage.getItem('admin-mfa-required') === 'true' ? '/admin-mfa' : '/admin-dashboard', { replace: true });
+      navigate(user?.role === 'admin'
+        ? (sessionStorage.getItem('admin-mfa-required') === 'true' ? '/admin-mfa' : '/admin-dashboard')
+        : (user?.canHost || user?.role === 'host' ? '/host-dashboard' : '/search'), { replace: true });
     } catch (cause: any) { setError(cause?.response?.data?.error || 'Password could not be changed.'); }
     finally { setBusy(false); }
   };
   return <Container maxWidth="sm" sx={{ py: 7 }}><Paper sx={{ p: { xs: 3, sm: 5 }, borderRadius: 3 }}>
-    <Typography variant="overline" color="primary">Secure your owner account</Typography>
+    <Typography variant="overline" color="primary">Secure your account</Typography>
     <Typography variant="h4" fontWeight={750} gutterBottom>Choose a private password</Typography>
-    <Typography color="text.secondary" sx={{ mb: 3 }}>The temporary bootstrap password must be replaced before you can continue.</Typography>
+    <Typography color="text.secondary" sx={{ mb: 3 }}>Replace your temporary password before you continue.</Typography>
     {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
     <Box component="form" onSubmit={submit}>
       <TextField fullWidth required type="password" label="Temporary password" value={oldPassword} onChange={e => setOldPassword(e.target.value)} sx={{ mb: 2 }} />

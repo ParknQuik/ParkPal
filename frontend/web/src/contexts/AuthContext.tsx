@@ -57,7 +57,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       sessionStorage.setItem('admin-mfa-required', String(needsMfa));
       if (needsMfa) sessionStorage.removeItem('admin-mfa-verified');
       else sessionStorage.setItem('admin-mfa-verified', 'true');
-      if (data.mustChangePassword) return 'password';
       if (data.mustChangePassword || data.user.mustChangePassword) return 'password';
       return needsMfa ? 'mfa' : null;
     } catch (error) {

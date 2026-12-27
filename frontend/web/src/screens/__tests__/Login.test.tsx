@@ -105,6 +105,20 @@ describe('Login Component', () => {
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/reserve?listingId=12&checkIn=2030-01-01T10%3A00', { replace: true }));
     });
 
+    it('sends a driver with a temporary password to the change screen', async () => {
+      vi.mocked(api.post).mockResolvedValueOnce({ data: {
+        user: { id: 1, email: 'driver@example.com', name: 'Driver', role: 'driver', mustChangePassword: true },
+        token: 'token',
+        mustChangePassword: true,
+      } });
+      const user = userEvent.setup();
+      render(<Login />);
+      fillInput(/email/i, 'driver@example.com');
+      fillInput(/password/i, 'Temporary123!');
+      await user.click(screen.getByRole('button', { name: /^login$/i }));
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/change-password', { replace: true }));
+    });
+
     it('should display error on failed login', async () => {
       const user = userEvent.setup();
       const errorMessage = 'Invalid credentials';
