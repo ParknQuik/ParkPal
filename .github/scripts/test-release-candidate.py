@@ -59,12 +59,17 @@ else:
 
 
 class ReleaseCandidateTests(unittest.TestCase):
-    def run_release(self, stage_only, fail_deploy=False):
+    def run_release(self, stage_only, fail_deploy=False, redis_up=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "gcloud").write_text(FAKE_GCLOUD)
             (root / "gcloud").chmod(0o755)
-            (root / "curl").write_text("#!/bin/sh\nexit 0\n")
+            (root / "curl").write_text(
+                "#!/bin/sh\n"
+                "case \"$*\" in\n"
+                "  */health) printf '%s\\n' \"$FAKE_HEALTH_JSON\" ;;\n"
+                "esac\n"
+                "exit 0\n")
             (root / "curl").chmod(0o755)
             state = root / "state"
             state.write_text("initial")
@@ -77,11 +82,18 @@ class ReleaseCandidateTests(unittest.TestCase):
                        RELEASE_IMAGE=IMAGE, RELEASE_SHA=SHA,
                        RELEASE_EXPECTED_SQL_INSTANCE=SQL,
                        RELEASE_STAGE_ONLY=str(stage_only).lower(),
-                       FAKE_DEPLOY_FAIL='1' if fail_deploy else '0')
+                       FAKE_DEPLOY_FAIL='1' if fail_deploy else '0',
+                       FAKE_HEALTH_JSON='{"checks":{"redis":{"status":"up"}}}' if redis_up
+                       else '{"checks":{"redis":{"status":"down"}}}')
             result = subprocess.run(["bash", str(ROOT / ".github/scripts/release-candidate.sh")],
                                     env=env, capture_output=True, text=True)
             if fail_deploy:
                 self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(state.read_text(), "cleaned")
+                return
+            if not redis_up:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Candidate Redis health failed", result.stderr)
                 self.assertEqual(state.read_text(), "cleaned")
                 return
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -99,6 +111,9 @@ class ReleaseCandidateTests(unittest.TestCase):
 
     def test_failed_deploy_removes_partial_candidate_tag(self):
         self.run_release(False, fail_deploy=True)
+
+    def test_unavailable_redis_keeps_stable_traffic(self):
+        self.run_release(False, redis_up=False)
 
 
 if __name__ == "__main__":

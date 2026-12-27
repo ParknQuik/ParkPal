@@ -34,6 +34,8 @@ from the active client or tool.
    task identifier if returned, or report the error and provide the complete
    plan and context for manual handoff. Do not claim that the task started or
    that its model was applied when the result does not establish this.
+6. After implementation, summarize the result and show up to three recommended
+   next steps in priority order. If no follow-up is needed, say so.
 
 The model recommendation remains advisory for the current conversation and
 does not alter ParkPal application runtime routing. Tool availability, schemas,

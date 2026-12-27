@@ -126,7 +126,7 @@ jobs:
               [[ "$state" == ENABLED ]] || { echo "Secret Manager version $secret:$version is not enabled." >&2; exit 1; }
             fi
           done
-          optional_secrets=$(jq -r '([if (.places_secret_version // "") != "" then "google-places-api-key" else empty end, if ((.oauth_client_ids.FACEBOOK_APP_ID // "") != "") then "parkpal-seed-facebook-app-secret" else empty end] | .[])' <<<"$SEED_INPUTS")
+          optional_secrets=$(jq -r '([if (.places_secret_version // "") != "" then "google-places-api-key" else empty end, if (.secret_versions["parkpal-seed-redis-ca"] // "") != "" then "parkpal-seed-redis-ca" else empty end, if ((.oauth_client_ids.FACEBOOK_APP_ID // "") != "") then "parkpal-seed-facebook-app-secret" else empty end] | .[])' <<<"$SEED_INPUTS")
           while IFS= read -r secret; do
             [[ -n "$secret" ]] || continue
             if [[ "$secret" == google-places-api-key ]]; then version=$(jq -r '.places_secret_version' <<<"$SEED_INPUTS"); else version=$(jq -r --arg secret "$secret" '.secret_versions[$secret] // empty' <<<"$SEED_INPUTS"); fi

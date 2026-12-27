@@ -32,6 +32,14 @@ API uses all-traffic Direct VPC egress through the static NAT; worker stays priv
 with authenticated Scheduler invocation. The authoritative worker IAM policy
 removes other invokers: review that change explicitly during adoption.
 
+For Redis TLS, provision a numbered version for `parkpal-seed-redis-url`
+(`rediss://` connection URL). The backend verifies the server certificate with
+the system trust store by default. If the Redis provider uses a private CA,
+also provide a numbered `parkpal-seed-redis-ca` version; only then does the API
+receive `REDIS_CA`. Keep the Redis URL and optional CA contents out of Terraform
+inputs, plans, and logs. Secret values and Redis server provisioning remain
+operator-managed; review the current cost projection before creating resources.
+
 ## One-time bootstrap (authorized operator)
 
 Choose a globally unique state bucket in this project. This is a cost-bearing

@@ -16,10 +16,22 @@ async function initializeRedis() {
       return null;
     }
 
+    const usesTls = new URL(redisUrl).protocol === 'rediss:';
+    let tlsCa = '';
+    if (usesTls) {
+      try {
+        tlsCa = (await secretManager.getSecret('redis-ca')).trim();
+      } catch (error) {
+        // A custom CA is optional; public CA certificates use the system trust store.
+        console.warn('Redis custom CA unavailable; using system trust store:', error.message);
+      }
+    }
+
     // Create client
     redisClient = createClient({
       url: redisUrl,
       socket: {
+        ...(usesTls ? { tls: true, rejectUnauthorized: true, ...(tlsCa ? { ca: Buffer.from(tlsCa, 'utf8') } : {}) } : {}),
         connectTimeout: 5000,
         reconnectStrategy: (retries) => retries < 1 ? 1000 : false,
       },

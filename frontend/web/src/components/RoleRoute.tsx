@@ -8,7 +8,7 @@ export const RoleRoute: React.FC<{ roles: string[]; children: React.ReactNode; r
     const returnTo = `${location.pathname}${location.search}`;
     return <Navigate to={`/login?returnTo=${encodeURIComponent(returnTo)}`} replace />;
   }
-  if (user?.mustChangePassword) return <Navigate to="/admin-password" replace />;
+  if (user?.mustChangePassword) return <Navigate to="/change-password" replace />;
   if (user?.role === 'admin' && sessionStorage.getItem('admin-mfa-verified') !== 'true') return <Navigate to="/admin-mfa" replace />;
   if (!user || !roles.includes(user.role) || (requiresHostCapability && !user.canHost && user.role !== 'host' && user.role !== 'admin')) return <Navigate to="/" replace />;
   return <>{children}</>;
