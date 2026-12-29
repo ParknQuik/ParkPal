@@ -2,18 +2,16 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 
-// Register service worker for PWA support
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/service-worker.js')
-      .then((registration) => {
-        console.log('Service Worker registered:', registration);
-      })
-      .catch((error) => {
-        console.error('Service Worker registration failed:', error);
-      });
-  });
+// Retire the previous offline worker and its cached app shell.
+if ('serviceWorker' in navigator) {
+  void navigator.serviceWorker.getRegistrations().then((registrations) =>
+    Promise.all(registrations
+      .filter((registration) => registration.scope === `${window.location.origin}/`)
+      .map((registration) => registration.unregister()))
+  ).catch(() => { /* The site remains usable without service worker access. */ });
+}
+if ('caches' in window) {
+  void window.caches.delete('parkpal-v1').catch(() => { /* Storage may be unavailable. */ });
 }
 
 const root = ReactDOM.createRoot(

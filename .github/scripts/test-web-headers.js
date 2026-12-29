@@ -11,13 +11,15 @@ async function check(path) {
   assert.match(csp, /'strict-dynamic'/);
   assert.match(csp, /base-uri 'self'/);
   assert.match(csp, /object-src 'none'/);
-  assert.match(response.headers.get('cache-control') || '', /no-cache/);
+  assert.match(response.headers.get('cache-control') || '', /no-store/);
   assert.match(await response.text(), new RegExp(`<script nonce="${nonce}" type="module"`));
   return nonce;
 }
 
 (async () => {
   assert.notEqual(await check('/'), await check('/login'), 'nonces must differ across responses');
+  const worker = await fetch('http://127.0.0.1:4173/service-worker.js');
+  assert.match(worker.headers.get('cache-control') || '', /no-store/);
   console.log('Production web headers and response nonces verified.');
 })().catch((error) => {
   console.error(error);
