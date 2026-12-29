@@ -26,10 +26,44 @@ at max one.
 
 ## Development release
 
+The Redis test uses one Upstash Free database. As checked against the
+[Upstash billing documentation](https://upstash.com/docs/redis/overall/billing),
+Free has 250 MB storage, 500,000 commands and 10 GB bandwidth per month at
+$0, with one database and no card required. Adding a payment method converts
+free resources to paid plans. Before creating the database and again before
+staging, verify the account has no payment method and the database shows
+**Free**. Never upgrade it as part of this test.
+
+Put the database's TCP `rediss://` URL in Secret Manager secret
+`parkpal-dev-upstash-redis-url` in `parkpal-474417`, and record the numbered
+version. Set `UPSTASH_REDIS_SECRET_VERSION` to that number in the GitHub
+`development` environment. The dev backend candidate binds
+`REDIS_URL=parkpal-dev-upstash-redis-url:<version>`; the stable revision and
+old Redis secret remain available for rollback. The backend runtime service
+account needs access to the new secret. Do not print the URL in logs, CI
+summaries, or release evidence. The server uses verified TLS with the system
+trust store for `rediss://`.
+
+Provision `development-promotion` as a protected GitHub environment with
+required human reviewers and `PROMOTION_GATE_ENABLED=true`. Verify protection
+before merging to `dev`. The dev push stages a candidate at 0% traffic and
+then waits at this gate; a missing secret version or gate fails closed. Web
+and backend releases use the gate separately.
+The existing GitHub OIDC publisher trust was scoped to the `development`
+environment. Before enabling this job, verify the provider condition and grant
+the same narrowly scoped deployer identity to the
+`repo:ParknQuik/ParkPal:environment:development-promotion` subject, still
+restricted to the repository IDs and `refs/heads/dev`. The release job remains
+on `development`; promotion must authenticate from `development-promotion`.
+
 1. Merge a focused PR to `dev` after backend limiter, authentication and
    discovery tests, web checks, workflow tests, `actionlint`, and diff review.
    Do not include the separate signup or demo database edits.
-2. Confirm the cap is **Configured**. Record the UTC start time for the
+2. Refresh the **whole-project** Google Cloud month-end forecast immediately
+   before staging. Add any Upstash charge (zero only while Free with no payment
+   method). Proceed only if the sum is at or below USD 20/month; the project
+   budget sends alerts and does not stop charges. Confirm the Cloud Run cap is
+   **Configured**. Record the UTC start time for the
    24-hour tester window and compute the exact UTC stop deadline. Start
    `parkpal-demo-db`, verify activation policy `ALWAYS` and
    `/health/ready` returns 200. Record these in the release evidence.
@@ -44,19 +78,38 @@ at max one.
    It checks the existing backend's `parkpal-demo-db` attachment and database
    and Redis secret bindings, deploys a tagged candidate with no stable traffic,
    verifies the candidate's digest, one-instance cap, SQL attachment, and
-   database-backed health, then moves 100% traffic to it and verifies the stable
-   URL. Failure before promotion preserves prior stable traffic; failure after
+   database-backed readiness, Redis `PING` through `/health`, and the exact
+   numbered Redis secret binding. It then waits for promotion approval.
+   Verify candidate SQL readiness, TLS, signup, a real Redis-backed rate-limit
+   route (including 429 and `Retry-After`), and the rollback path. Check
+   Upstash command, storage, and bandwidth usage and estimate the full test
+   window; hold promotion if usage approaches any Free limit. Refresh the
+   whole-project forecast again and hold if the total exceeds USD 20/month.
+   Record evidence and approve the protected gate only after review. The
+   promotion job rechecks the same candidate, Redis and SQL, and the prior
+   stable revision before moving 100% traffic and verifying the stable URL.
+   Failure before promotion preserves prior stable traffic; failure after
    promotion attempts to restore the previous revision. It removes its
    candidate tag at the end. A failed rollback needs operator intervention.
 5. Exercise ordinary web loading, driver signup, mobile API access, 429 with
    `Retry-After`, Redis failure (503), Google discovery quota, and denied
    unauthenticated admin access. Check stable URLs, every remaining tag and
-   revision cap, request counts, 429 rates, and gross Cloud Run charges. Keep a
+   revision cap, request counts, 429 rates, gross Cloud Run charges, the
+   whole-project forecast and Upstash usage during the bounded 24-hour window.
+   Stop or roll back if the USD 20 gate or Free limits would be exceeded. Keep a
    future worker private with IAM invoker access only.
 6. At the recorded deadline, stop `parkpal-demo-db`. Verify activation policy
    `NEVER`, state `STOPPED`, and the expected API readiness outage. Do not
    leave the database running past the agreed window. A later always-on
    decision needs measured usage and billing evidence.
+
+For rollback, direct 100% traffic back to the recorded prior stable revision
+with `gcloud run services update-traffic parkpal-backend-dev
+--to-revisions PRIOR_REVISION=100 --project parkpal-474417
+--region asia-southeast1`, check its stable URL and readiness, and remove the
+candidate tag. Keep the old Redis secret and stable revision until this is
+verified. If the automatic rollback fails, stop the test and perform this
+manual recovery before another promotion.
 
 No database migration is needed for the limiter and deployment-only change.
 For a later schema change, approve and run a backward-compatible migration

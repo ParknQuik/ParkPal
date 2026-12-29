@@ -27,6 +27,8 @@ jobs:
     outputs:
       revision: ${{ steps.candidate.outputs.revision }}
       tag: ${{ steps.candidate.outputs.tag }}
+      prior_revision: ${{ steps.candidate.outputs.prior_revision }}
+      redis_secret_version: ${{ steps.candidate.outputs.redis_secret_version }}
     concurrency:
       group: release-${{ inputs.environment }}-${{ inputs.component }}
       cancel-in-progress: false
@@ -89,7 +91,8 @@ jobs:
           BACKEND_SERVICE: ${{ inputs.environment == 'development' && 'parkpal-backend-dev' || vars.RELEASE_BACKEND_SERVICE }}
           WEB_SERVICE: ${{ inputs.environment == 'development' && 'parkpal-web-dev' || vars.RELEASE_WEB_SERVICE }}
           RELEASE_EXPECTED_SQL_INSTANCE: ${{ inputs.environment == 'development' && 'parkpal-474417:asia-southeast1:parkpal-demo-db' || vars.RELEASE_SQL_INSTANCE }}
-          RELEASE_STAGE_ONLY: ${{ inputs.environment != 'development' }}
+          RELEASE_REDIS_SECRET_VERSION: ${{ inputs.environment == 'development' && vars.UPSTASH_REDIS_SECRET_VERSION || '' }}
+          RELEASE_STAGE_ONLY: true
         run: |
           set -euo pipefail
           [[ "$RELEASE_REGION" =~ ^[a-z]+-[a-z0-9]+[0-9]$ ]] || { echo 'Release region not configured.' >&2; exit 1; }
@@ -104,7 +107,6 @@ jobs:
           bash .github/scripts/release-candidate.sh
 
   promotion:
-    if: inputs.environment != 'development'
     needs: release
     runs-on: ubuntu-latest
     environment: ${{ format('{0}-promotion', inputs.environment) }}
@@ -122,29 +124,31 @@ jobs:
       - name: Require protected promotion gate
         env:
           GATE_ENABLED: ${{ vars.PROMOTION_GATE_ENABLED }}
-          TARGET_PROJECT: ${{ vars.RELEASE_PROJECT_ID }}
+          TARGET_PROJECT: ${{ inputs.environment == 'development' && 'parkpal-474417' || vars.RELEASE_PROJECT_ID }}
           EXPECTED_SHA: ${{ inputs.source_sha }}
         run: |
           [[ "$GATE_ENABLED" == true ]] || { echo 'Promotion gate is not provisioned.' >&2; exit 1; }
-          [[ -n "$TARGET_PROJECT" && "$TARGET_PROJECT" != parkpal-474417 ]]
+          [[ -n "$TARGET_PROJECT" ]]
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" && "$GITHUB_SHA" == "$EXPECTED_SHA" ]]
       - uses: google-github-actions/auth@v2
         with:
-          project_id: ${{ vars.RELEASE_PROJECT_ID }}
-          workload_identity_provider: ${{ vars.RUN_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.RUN_DEPLOYER_SERVICE_ACCOUNT }}
+          project_id: ${{ inputs.environment == 'development' && 'parkpal-474417' || vars.RELEASE_PROJECT_ID }}
+          workload_identity_provider: ${{ inputs.environment == 'development' && 'projects/242395665565/locations/global/workloadIdentityPools/parkpal-seed-preview/providers/github-dev' || vars.RUN_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ inputs.environment == 'development' && 'parkpal-dev-run-deployer@parkpal-474417.iam.gserviceaccount.com' || vars.RUN_DEPLOYER_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
       - name: Recheck reviewed candidate and promote
         env:
           RELEASE_COMPONENT: ${{ inputs.component }}
-          RELEASE_PROJECT: ${{ vars.RELEASE_PROJECT_ID }}
-          RELEASE_REGION: ${{ vars.RELEASE_REGION }}
+          RELEASE_PROJECT: ${{ inputs.environment == 'development' && 'parkpal-474417' || vars.RELEASE_PROJECT_ID }}
+          RELEASE_REGION: ${{ inputs.environment == 'development' && 'asia-southeast1' || vars.RELEASE_REGION }}
           RELEASE_IMAGE: ${{ inputs.image }}
           RELEASE_SHA: ${{ inputs.source_sha }}
-          RELEASE_SERVICE: ${{ inputs.component == 'backend' && vars.RELEASE_BACKEND_SERVICE || vars.RELEASE_WEB_SERVICE }}
-          RELEASE_EXPECTED_SQL_INSTANCE: ${{ vars.RELEASE_SQL_INSTANCE }}
+          RELEASE_SERVICE: ${{ inputs.environment == 'development' && (inputs.component == 'backend' && 'parkpal-backend-dev' || 'parkpal-web-dev') || (inputs.component == 'backend' && vars.RELEASE_BACKEND_SERVICE || vars.RELEASE_WEB_SERVICE) }}
+          RELEASE_EXPECTED_SQL_INSTANCE: ${{ inputs.environment == 'development' && 'parkpal-474417:asia-southeast1:parkpal-demo-db' || vars.RELEASE_SQL_INSTANCE }}
+          RELEASE_REDIS_SECRET_VERSION: ${{ needs.release.outputs.redis_secret_version }}
           RELEASE_EXISTING_REVISION: ${{ needs.release.outputs.revision }}
           RELEASE_EXISTING_TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_EXPECTED_PRIOR_REVISION: ${{ needs.release.outputs.prior_revision }}
         run: |
           [[ -n "$RELEASE_SERVICE" && -n "$RELEASE_REGION" && -n "$RELEASE_EXISTING_REVISION" ]] || exit 1
           bash .github/scripts/release-candidate.sh

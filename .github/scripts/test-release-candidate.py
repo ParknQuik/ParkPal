@@ -40,8 +40,17 @@ elif args[:3] == ['run', 'revisions', 'describe']:
     print(json.dumps({'metadata': {'annotations': {
         'autoscaling.knative.dev/maxScale': '1',
         'run.googleapis.com/cloudsql-instances': os.environ['RELEASE_EXPECTED_SQL_INSTANCE']
-    }}, 'spec': {'containers': [{'image': os.environ['RELEASE_IMAGE']}]}}))
+    }}, 'spec': {'containers': [{'image': os.environ['RELEASE_IMAGE'], 'env': [
+        {'name': 'REDIS_URL', 'valueFrom': {'secretKeyRef': {
+            'name': 'wrong-redis-secret' if os.environ.get('FAKE_WRONG_SECRET') == '1' else 'parkpal-dev-upstash-redis-url',
+            'key': os.environ['RELEASE_REDIS_SECRET_VERSION']
+        }}}
+    ]}]}}))
 elif args[:2] == ['run', 'deploy']:
+    if '--update-secrets' not in args or (
+            'REDIS_URL=parkpal-dev-upstash-redis-url:' + os.environ['RELEASE_REDIS_SECRET_VERSION']
+            not in args):
+        sys.exit('Numbered Redis binding missing from deployment')
     state_path.write_text('staged')
     if os.environ.get('FAKE_DEPLOY_FAIL') == '1':
         sys.exit(1)
@@ -59,7 +68,8 @@ else:
 
 
 class ReleaseCandidateTests(unittest.TestCase):
-    def run_release(self, stage_only, fail_deploy=False, redis_up=True):
+    def run_release(self, stage_only, fail_deploy=False, redis_up=True,
+                    wrong_secret=False, existing=False, stale_prior=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "gcloud").write_text(FAKE_GCLOUD)
@@ -72,7 +82,7 @@ class ReleaseCandidateTests(unittest.TestCase):
                 "exit 0\n")
             (root / "curl").chmod(0o755)
             state = root / "state"
-            state.write_text("initial")
+            state.write_text("staged" if existing else "initial")
             output = root / "output"
             output.write_text("")
             env = dict(os.environ, PATH=directory + ":" + os.environ["PATH"],
@@ -81,13 +91,22 @@ class ReleaseCandidateTests(unittest.TestCase):
                        RELEASE_REGION="asia-southeast1", RELEASE_SERVICE="parkpal-backend-dev",
                        RELEASE_IMAGE=IMAGE, RELEASE_SHA=SHA,
                        RELEASE_EXPECTED_SQL_INSTANCE=SQL,
+                       RELEASE_REDIS_SECRET_VERSION="1",
                        RELEASE_STAGE_ONLY=str(stage_only).lower(),
+                       RELEASE_EXISTING_REVISION="candidate-rev" if existing else "",
+                       RELEASE_EXISTING_TAG="candidate-" + "a" * 12 if existing else "",
+                       RELEASE_EXPECTED_PRIOR_REVISION="other" if stale_prior else "prior" if existing else "",
                        FAKE_DEPLOY_FAIL='1' if fail_deploy else '0',
                        FAKE_HEALTH_JSON='{"checks":{"redis":{"status":"up"}}}' if redis_up
-                       else '{"checks":{"redis":{"status":"down"}}}')
+                       else '{"checks":{"redis":{"status":"down"}}}',
+                       FAKE_WRONG_SECRET='1' if wrong_secret else '0')
             result = subprocess.run(["bash", str(ROOT / ".github/scripts/release-candidate.sh")],
                                     env=env, capture_output=True, text=True)
-            if fail_deploy:
+            if stale_prior:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(state.read_text(), "staged")
+                return
+            if fail_deploy or wrong_secret:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(state.read_text(), "cleaned")
                 return
@@ -100,6 +119,7 @@ class ReleaseCandidateTests(unittest.TestCase):
             if stage_only:
                 self.assertEqual(state.read_text(), "staged")
                 self.assertIn("revision=candidate-rev", output.read_text())
+                self.assertIn("prior_revision=prior", output.read_text())
             else:
                 self.assertEqual(state.read_text(), "cleaned")
 
@@ -114,6 +134,18 @@ class ReleaseCandidateTests(unittest.TestCase):
 
     def test_unavailable_redis_keeps_stable_traffic(self):
         self.run_release(False, redis_up=False)
+
+    def test_redis_failure_preserves_stable_traffic(self):
+        self.run_release(True, redis_up=False)
+
+    def test_wrong_secret_binding_preserves_stable_traffic(self):
+        self.run_release(True, wrong_secret=True)
+
+    def test_reviewed_candidate_promotes(self):
+        self.run_release(False, existing=True)
+
+    def test_changed_stable_revision_blocks_promotion(self):
+        self.run_release(False, existing=True, stale_prior=True)
 
 
 if __name__ == "__main__":

@@ -11,10 +11,15 @@ set -euo pipefail
 : "${RELEASE_STAGE_ONLY:=false}"
 : "${RELEASE_EXISTING_REVISION:=}"
 : "${RELEASE_EXISTING_TAG:=}"
+: "${RELEASE_EXPECTED_PRIOR_REVISION:=}"
+: "${RELEASE_REDIS_SECRET_VERSION:=}"
 
 [[ "$RELEASE_COMPONENT" == backend || "$RELEASE_COMPONENT" == web ]] || exit 1
 [[ "$RELEASE_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || { echo 'Release image must use a digest.' >&2; exit 1; }
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Release source must be a full commit SHA.' >&2; exit 1; }
+if [[ "$RELEASE_PROJECT" == parkpal-474417 && "$RELEASE_COMPONENT" == backend ]]; then
+  [[ "$RELEASE_REDIS_SECRET_VERSION" =~ ^[1-9][0-9]*$ ]] || { echo 'Numbered Upstash Redis secret version required.' >&2; exit 1; }
+fi
 
 service_json=$(gcloud run services describe "$RELEASE_SERVICE" --project "$RELEASE_PROJECT" --region "$RELEASE_REGION" --format=json)
 export RELEASE_SERVICE_JSON="$service_json"
@@ -27,6 +32,10 @@ if len(stable) != 1:
 print(stable[0])
 PY
 )
+if [[ -n "$RELEASE_EXPECTED_PRIOR_REVISION" && "$prior_revision" != "$RELEASE_EXPECTED_PRIOR_REVISION" ]]; then
+  echo 'Stable revision changed since candidate review.' >&2
+  exit 1
+fi
 python3 - <<'PY'
 import json, os, sys
 s = json.loads(os.environ['RELEASE_SERVICE_JSON'])
@@ -77,8 +86,13 @@ trap cleanup EXIT
 if [[ -z "$RELEASE_EXISTING_REVISION" ]]; then
   # A deploy can create a tag and still return an error. Clean up that URL.
   candidate_created=true
+  redis_secret_args=()
+  if [[ "$RELEASE_PROJECT" == parkpal-474417 && "$RELEASE_COMPONENT" == backend ]]; then
+    redis_secret_args=(--update-secrets "REDIS_URL=parkpal-dev-upstash-redis-url:$RELEASE_REDIS_SECRET_VERSION")
+  fi
   gcloud run deploy "$RELEASE_SERVICE" \
     --image "$RELEASE_IMAGE" --no-traffic --tag "$tag" \
+    "${redis_secret_args[@]}" \
     --min 0 --max 2 --min-instances 0 --max-instances 1 \
     --project "$RELEASE_PROJECT" --region "$RELEASE_REGION" --quiet
 fi
@@ -109,6 +123,12 @@ if r['metadata']['annotations'].get('autoscaling.knative.dev/maxScale') != '1':
 if os.environ['RELEASE_COMPONENT'] == 'backend':
     if r['metadata']['annotations'].get('run.googleapis.com/cloudsql-instances') != os.environ['RELEASE_EXPECTED_SQL_INSTANCE']:
         sys.exit('Candidate lost its reviewed Cloud SQL attachment')
+    if os.environ['RELEASE_PROJECT'] == 'parkpal-474417':
+        bindings = [e.get('valueFrom', {}).get('secretKeyRef', {})
+                    for e in r['spec']['containers'][0].get('env', [])
+                    if e.get('name') == 'REDIS_URL']
+        if len(bindings) != 1 or bindings[0].get('name') != 'parkpal-dev-upstash-redis-url' or bindings[0].get('key') != os.environ['RELEASE_REDIS_SECRET_VERSION']:
+            sys.exit('Candidate Redis secret binding differs from reviewed numbered version')
 PY
 health_path=/health/ready
 [[ "$RELEASE_COMPONENT" == web ]] && health_path=/
@@ -140,7 +160,7 @@ fi
 
 if [[ "$RELEASE_STAGE_ONLY" == true ]]; then
   [[ -n "${GITHUB_OUTPUT:-}" ]] || exit 1
-  printf 'revision=%s\ntag=%s\nurl=%s\n' "$revision" "$tag" "$candidate_url" >> "$GITHUB_OUTPUT"
+  printf 'revision=%s\ntag=%s\nurl=%s\nprior_revision=%s\nredis_secret_version=%s\n' "$revision" "$tag" "$candidate_url" "$prior_revision" "$RELEASE_REDIS_SECRET_VERSION" >> "$GITHUB_OUTPUT"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf 'Candidate %s at %s passed health. Review booking, signup, rollback, and budget before approving promotion.\n' "$revision" "$candidate_url" >> "$GITHUB_STEP_SUMMARY"
   fi
