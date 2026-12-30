@@ -48,13 +48,14 @@ RUN echo "=== Build Environment Variables ===" && \
 
 # Build the application with env vars
 RUN npm run build
+RUN node scripts/render-security-headers.mjs "$VITE_API_BASE_URL" security-headers.conf security-headers.rendered.conf
 
 # Stage 2: Serve with nginx
 FROM nginx:alpine
 
 # Copy custom nginx config
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY security-headers.conf /etc/nginx/security-headers.conf
+COPY --from=builder /app/security-headers.rendered.conf /etc/nginx/security-headers.conf
 
 # Copy built assets from builder stage
 COPY --from=builder /app/dist /usr/share/nginx/html
