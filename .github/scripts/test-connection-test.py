@@ -29,7 +29,7 @@ def service(tagged=False):
         traffic.append({"revisionName": "new", "tag": "connection-123456789abc",
                         "url": "https://connection-123456789abc---parkpal-backend-dev-hash.a.run.app"})
     return {"metadata": {"annotations": {"run.googleapis.com/maxScale": "2"}},
-            "status": {"url": "https://parkpal-backend-dev-hash.a.run.app", "traffic": traffic}}
+            "status": {"url": "https://parkpal-backend-dev-242395665565.asia-southeast1.run.app", "traffic": traffic}}
 
 
 class ConnectionTestGuards(unittest.TestCase):
