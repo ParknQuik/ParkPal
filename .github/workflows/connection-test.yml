@@ -1,7 +1,7 @@
 name: Stage development connection test
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       forecast_usd:
         description: 'Current whole-project monthly forecast in USD, including Upstash'
