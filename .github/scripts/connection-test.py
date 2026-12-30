@@ -47,10 +47,13 @@ def stable(service):
 
 def tag_url(service, tag):
     from urllib.parse import urlsplit
-    url = urlsplit(service["status"]["url"])
-    if url.scheme != "https" or not url.hostname or url.path or url.query:
-        raise ValueError("Invalid Cloud Run service URL")
-    return f"https://{tag}---{url.hostname}"
+    # Cloud Run can expose a new-style service run.app URL while revision tags
+    # still use the older a.run.app hostname. Use the existing tag metadata.
+    url = urlsplit(tagged(service, OLD_TAG)["url"])
+    prefix = OLD_TAG + "---"
+    if url.scheme != "https" or not url.hostname or not url.hostname.startswith(prefix) or url.path or url.query:
+        raise ValueError("Invalid Cloud Run tag URL")
+    return f"https://{tag}---{url.hostname[len(prefix):]}"
 
 
 def assert_cap(service):

@@ -29,7 +29,7 @@ def service(tagged=False):
         traffic.append({"revisionName": "new", "tag": "connection-123456789abc",
                         "url": "https://connection-123456789abc---parkpal-backend-dev-hash.a.run.app"})
     return {"metadata": {"annotations": {"run.googleapis.com/maxScale": "2"}},
-            "status": {"url": "https://parkpal-backend-dev-hash.a.run.app", "traffic": traffic}}
+            "status": {"url": "https://parkpal-backend-dev-242395665565.asia-southeast1.run.app", "traffic": traffic}}
 
 
 class ConnectionTestGuards(unittest.TestCase):
@@ -61,6 +61,16 @@ class ConnectionTestGuards(unittest.TestCase):
     def test_derives_tag_url_from_service_metadata(self):
         self.assertEqual(module.tag_url(service(), "connection-123456789abc"),
                          "https://connection-123456789abc---parkpal-backend-dev-hash.a.run.app")
+
+    def test_rejects_missing_or_unexpected_existing_tag_url(self):
+        missing = service()
+        missing["status"]["traffic"].pop(1)
+        with self.assertRaisesRegex(ValueError, "Expected one URL"):
+            module.tag_url(missing, "connection-123456789abc")
+        malformed = service()
+        malformed["status"]["traffic"][1]["url"] = "https://unexpected-host.a.run.app"
+        with self.assertRaisesRegex(ValueError, "Invalid Cloud Run tag URL"):
+            module.tag_url(malformed, "connection-123456789abc")
 
     def test_checks_backend_digest_sql_redis_cors_and_limit(self):
         image = "gcr.io/parkpal-474417/parkpal-backend@sha256:" + "a" * 64
