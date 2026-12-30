@@ -1,6 +1,7 @@
 import { Component, ReactNode, ErrorInfo } from 'react';
 import { Box, Container, Typography, Button, Paper } from '@mui/material';
 import { Error as ErrorIcon, Refresh as RefreshIcon } from '@mui/icons-material';
+import { isMissingChunkError } from '../utils/lazyWithRecovery';
 
 interface Props {
   children: ReactNode;
@@ -44,13 +45,16 @@ class ErrorBoundary extends Component<Props, State> {
   }
 
   handleReset = (): void => {
+    if (isMissingChunkError(this.state.error)) {
+      window.location.reload();
+      return;
+    }
     this.setState({
       hasError: false,
       error: null,
       errorInfo: null
     });
 
-    // Optionally reload the page
     if (this.props.resetOnError) {
       window.location.reload();
     }
@@ -58,6 +62,7 @@ class ErrorBoundary extends Component<Props, State> {
 
   render(): ReactNode {
     if (this.state.hasError) {
+      const missingChunk = isMissingChunkError(this.state.error);
       // Custom fallback UI
       return (
         <Container maxWidth="md">
@@ -89,7 +94,9 @@ class ErrorBoundary extends Component<Props, State> {
               </Typography>
 
               <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
-                We're sorry for the inconvenience. The application has encountered an unexpected error.
+                {missingChunk
+                  ? 'A newer version is available. Reload this page to continue.'
+                  : "We're sorry for the inconvenience. The application has encountered an unexpected error."}
               </Typography>
 
               {process.env.NODE_ENV === 'development' && this.state.error && (
@@ -122,7 +129,7 @@ class ErrorBoundary extends Component<Props, State> {
                   startIcon={<RefreshIcon />}
                   onClick={this.handleReset}
                 >
-                  Try Again
+                  {missingChunk ? 'Reload page' : 'Try Again'}
                 </Button>
 
                 <Button

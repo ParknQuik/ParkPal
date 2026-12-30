@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import type { ComponentType, LazyExoticComponent, ReactNode } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation, Link } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
@@ -8,6 +8,7 @@ import { NavBar } from './components/NavBar';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeModeProvider } from './theme/ThemeModeProvider';
 import { initializePerformanceMonitoring, stopPerformanceMonitoring } from './utils/performance';
+import { lazyWithRecovery as lazy } from './utils/lazyWithRecovery';
 import { Box, Button, Container, Link as MuiLink, Paper, Typography } from '@mui/material';
 
 // Lazy load screens for code splitting

@@ -20,6 +20,23 @@ on:
           - development
           - staging
           - production
+      connection_test:
+        description: 'Stage an isolated 0% development web/backend connection pair'
+        required: false
+        default: false
+        type: boolean
+      forecast_usd:
+        description: 'Current whole-project forecast in USD, including Upstash (connection test only)'
+        required: false
+        type: string
+      cloud_run_cap_usd:
+        description: 'Verified active Cloud Run spend cap in USD (connection test only)'
+        required: false
+        type: string
+      sql_window_end_utc:
+        description: 'Verified database test window end in UTC ISO format (connection test only)'
+        required: false
+        type: string
 
 env:
   GCP_REGION: asia-southeast1
@@ -29,7 +46,19 @@ permissions:
   contents: read
 
 jobs:
+  connection:
+    if: github.event_name == 'workflow_dispatch' && inputs.connection_test && inputs.environment == 'development' && github.ref == 'refs/heads/dev'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/connection-test.yml
+    secrets: inherit
+    with:
+      forecast_usd: ${{ inputs.forecast_usd }}
+      cloud_run_cap_usd: ${{ inputs.cloud_run_cap_usd }}
+      sql_window_end_utc: ${{ inputs.sql_window_end_utc }}
   setup:
+    if: ${{ !inputs.connection_test }}
     environment: ${{ inputs.environment || (github.ref == 'refs/heads/main' && 'production') || (github.ref == 'refs/heads/qa' && 'staging') || 'development' }}
     runs-on: ubuntu-latest
     outputs:
