@@ -1,0 +1,28 @@
+# Local Graphify outputs
+graphify-out/
+
+# Archived and duplicated agent/IDE files
+.agents/archive/
+.codex/archive/
+.codex/skills/
+.claude/skills/
+.vscode/
+**/.vscode/
+
+# Dependencies, build outputs, and tool caches
+node_modules/
+dist/
+build/
+.expo/
+**/__pycache__/
+**/.terraform/
+
+# Local data extracts and generated test/perf reports
+backend/.parking-data/
+backend/generated/
+playwright-report/
+test-results/
+performance-testing/reports/
+performance-testing/lighthouse/.lighthouseci/
+performance-testing/lighthouse/.lighthouseci-desktop/
+performance-testing/lighthouse/.lighthouseci-mobile/

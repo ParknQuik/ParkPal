@@ -34,6 +34,9 @@ node_modules
 .agents/knowledge/knowledge.db
 .agents/knowledge/knowledge.db-*
 
+# Generated Graphify knowledge graph (local-only; keep .graphifyignore tracked)
+graphify-out/
+
 # Local data extracts and generated outputs
 /backend/.parking-data/
 /backend/generated/
