@@ -1,0 +1,147 @@
+name: Stage development connection test
+
+on:
+  workflow_dispatch:
+    inputs:
+      forecast_usd:
+        description: 'Current whole-project monthly forecast in USD, including Upstash'
+        required: true
+        type: string
+      cloud_run_cap_usd:
+        description: 'Verified active Cloud Run spend cap in USD'
+        required: true
+        type: string
+      sql_window_end_utc:
+        description: 'Verified database test window end, UTC ISO timestamp'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  connection:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    environment: development
+    concurrency:
+      group: connection-test-development
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate bounded test window and budget evidence
+        env:
+          FORECAST_USD: ${{ inputs.forecast_usd }}
+          CLOUD_RUN_CAP_USD: ${{ inputs.cloud_run_cap_usd }}
+          SQL_WINDOW_END_UTC: ${{ inputs.sql_window_end_utc }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt, decimal, os, sys
+          try:
+              forecast = decimal.Decimal(os.environ['FORECAST_USD'])
+              cap = decimal.Decimal(os.environ['CLOUD_RUN_CAP_USD'])
+              end = dt.datetime.fromisoformat(os.environ['SQL_WINDOW_END_UTC'].replace('Z', '+00:00'))
+              now = dt.datetime.now(dt.timezone.utc)
+              if not (0 <= forecast <= 20 and 0 < cap <= 15 and now < end <= now + dt.timedelta(hours=24)):
+                  raise ValueError('budget or database window outside approved bounds')
+          except (decimal.InvalidOperation, ValueError) as error:
+              sys.exit(f'Preflight evidence invalid: {error}')
+          PY
+      - name: Authenticate scoped Run deployer
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: parkpal-474417
+          workload_identity_provider: projects/242395665565/locations/global/workloadIdentityPools/parkpal-seed-preview/providers/github-dev
+          service_account: parkpal-dev-run-deployer@parkpal-474417.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Check database window and stage backend
+        id: backend
+        run: |
+          set -euo pipefail
+          [[ "$(gcloud sql instances describe parkpal-demo-db --project parkpal-474417 --format='value(state)')" == RUNNABLE ]]
+          python3 .github/scripts/connection-test.py stage --sha "$GITHUB_SHA" --state "$RUNNER_TEMP/connection-test.json"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+          cache: npm
+          cache-dependency-path: frontend/web/package-lock.json
+      - name: Check web source
+        working-directory: frontend/web
+        run: |
+          npm ci
+          npm run type-check
+          npm test -- --run
+      - name: Authenticate development web publisher
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+      - name: Build and push web image with connection API URL
+        id: image
+        working-directory: frontend/web
+        env:
+          WEB_URL: ${{ steps.backend.outputs.web_url }}
+          BACKEND_URL: ${{ steps.backend.outputs.backend_url }}
+          MAPS_VERSION: ${{ vars.MAPS_WEB_SECRET_VERSION_DEVELOPMENT }}
+          VITE_GOOGLE_MAP_ID: ${{ vars.VITE_GOOGLE_MAP_ID }}
+          VITE_GOOGLE_CLIENT_ID: ${{ secrets.VITE_GOOGLE_CLIENT_ID }}
+          VITE_APPLE_SERVICES_ID: ${{ secrets.VITE_APPLE_SERVICES_ID }}
+          VITE_APPLE_REDIRECT_URI: ${{ secrets.VITE_APPLE_REDIRECT_URI }}
+          VITE_FACEBOOK_APP_ID: ${{ secrets.VITE_FACEBOOK_APP_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$MAPS_VERSION" =~ ^[1-9][0-9]*$ && "$BACKEND_URL" == https://connection-* ]]
+          maps_key=$(gcloud secrets versions access "$MAPS_VERSION" --secret=maps-web-api-key --project=parkpal-474417)
+          [[ "$maps_key" =~ ^AIza[A-Za-z0-9_-]{35}$ ]]
+          echo "::add-mask::$maps_key"
+          gcloud auth configure-docker --quiet
+          image="gcr.io/parkpal-474417/parkpal-web-dev:connection-${GITHUB_SHA:0:12}"
+          VITE_GOOGLE_MAPS_API_KEY="$maps_key" docker build \
+            --build-arg "VITE_API_BASE_URL=$BACKEND_URL/api/v1" \
+            --build-arg VITE_GOOGLE_MAPS_API_KEY \
+            --build-arg "VITE_GOOGLE_MAP_ID=$VITE_GOOGLE_MAP_ID" \
+            --build-arg "VITE_GOOGLE_CLIENT_ID=$VITE_GOOGLE_CLIENT_ID" \
+            --build-arg "VITE_APPLE_SERVICES_ID=$VITE_APPLE_SERVICES_ID" \
+            --build-arg "VITE_APPLE_REDIRECT_URI=$VITE_APPLE_REDIRECT_URI" \
+            --build-arg "VITE_FACEBOOK_APP_ID=$VITE_FACEBOOK_APP_ID" \
+            --build-arg VITE_APP_ENV=development \
+            --build-arg "CACHE_BUST=$GITHUB_SHA" -t "$image" .
+          docker push "$image"
+          digest=$(gcloud container images describe "$image" --format='value(image_summary.digest)')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          base="${image%:*}"
+          resolved=$(docker manifest inspect "$base@$digest" | python3 ../../.github/scripts/resolve-run-image.py "$base@$digest")
+          echo "image=$resolved" >> "$GITHUB_OUTPUT"
+      - name: Stage web at zero traffic
+        env:
+          WEB_IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          python3 .github/scripts/connection-test.py deploy-web --state "$RUNNER_TEMP/connection-test.json" --image "$WEB_IMAGE"
+      - name: Restore scoped Run deployer
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: parkpal-474417
+          workload_identity_provider: projects/242395665565/locations/global/workloadIdentityPools/parkpal-seed-preview/providers/github-dev
+          service_account: parkpal-dev-run-deployer@parkpal-474417.iam.gserviceaccount.com
+      - name: Verify both connection tags and revisions
+        run: |
+          python3 .github/scripts/connection-test.py finish --state "$RUNNER_TEMP/connection-test.json"
+      - name: Restore scoped credentials for failed staging cleanup
+        if: failure()
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: parkpal-474417
+          workload_identity_provider: projects/242395665565/locations/global/workloadIdentityPools/parkpal-seed-preview/providers/github-dev
+          service_account: parkpal-dev-run-deployer@parkpal-474417.iam.gserviceaccount.com
+      - name: Remove only this run's partial connection tags
+        if: failure()
+        run: |
+          tag="connection-${GITHUB_SHA:0:12}"
+          [[ -f "$RUNNER_TEMP/connection-test.json.started" ]] || exit 0
+          [[ "$(cat "$RUNNER_TEMP/connection-test.json.started")" == "$tag" ]] || exit 1
+          for service in parkpal-backend-dev parkpal-web-dev; do
+            gcloud run services update-traffic "$service" --remove-tags "$tag" \
+              --project parkpal-474417 --region asia-southeast1 --quiet || true
+          done
