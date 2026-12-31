@@ -2,9 +2,9 @@
 
 ## Current project status
 
-Observed 2026-12-31 in `/Users/bryanangeloyaneza/Documents/GitHub/ParkPal`: branch `feat/mobile-demo-first-login`, HEAD `98fb9a6` (`docs: replace legacy Markdown with minimal handbook`), one commit ahead of the locally recorded `origin/dev`. Git was inspected locally; remote branch freshness and CI were not checked. Re-run Git status and latest commit before continuing. This page is a dated checkpoint, not a live deployment report.
+Observed 2026-12-31. Remote `dev` is at `a5445aa` after four sequential, squash-merged PRs. [#240](https://github.com/ParknQuik/ParkPal/pull/240) delivered guarded demo account and space provisioning at `8913242`. [#241](https://github.com/ParknQuik/ParkPal/pull/241) delivered the mobile required-password-change flow at `8011bbb`. [#242](https://github.com/ParknQuik/ParkPal/pull/242) delivered mobile Expo dependency and lockfile updates at `d939242`. [#243](https://github.com/ParknQuik/ParkPal/pull/243) delivered the knowledge handbook, restored skills, Graphify, and retrieval work, including source commit `98fb9a6`, at `a5445aa`. Every reported PR check passed before its merge.
 
-Existing uncommitted backend demo provisioning and mobile first-login/password-change work was present at the start of the knowledge migration. Preserve those changes, including untracked demo scripts, tests, and backend Android/app files. The knowledge migration changes documentation, skills, retrieval scripts/configuration, and knowledge tests. It does not publish the demo work.
+The original `feat/mobile-demo-first-login` checkout remains dirty. Its 257 changed-path inventory was compared against merged `dev`. All intended paths matched. The 38 excluded paths were `backend/package.json`, `backend/app.json`, and 36 files under `backend/android/`, which contain the accidental backend Expo additions. Generated Graphify output and credentials remained local.
 
 ## Mobile demo acceptance
 
