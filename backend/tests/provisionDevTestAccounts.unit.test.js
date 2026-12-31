@@ -54,27 +54,42 @@ describe('guarded dev test account provisioning', () => {
     expect(() => assertTarget({ ...env, SEED_INVITED_EMAILS: `${ACCOUNTS[0].email},` }, credentialPath)).toThrow('valid comma-separated');
   });
 
-  it('refuses any existing account without writing credentials or creating users', async () => {
+  it.each([0, 1])('creates only the missing account when account %s exists', async index => {
+    const account = ACCOUNTS[index];
+    const existing = { id: 12, ...account, role: 'driver', password: 'unchanged', mustChangePassword: false };
+    const create = jest.fn().mockResolvedValue({ id: 13 });
+    const update = jest.fn();
+    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findMany: jest.fn().mockResolvedValue([existing]), create, update } };
+    await provision({ $transaction: callback => callback(tx) }, credentialPath);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].data.email).toBe(ACCOUNTS[1-index].email);
+    expect(update).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(credentialPath, 'utf8')).map(item => item.email)).toEqual([ACCOUNTS[1-index].email]);
+    expect(existing.password).toBe('unchanged');
+  });
+
+  it('reuses both accounts and grants Bryan hosting without issuing passwords', async () => {
+    const update = jest.fn();
     const create = jest.fn();
-    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findFirst: jest.fn().mockResolvedValue({ id: 12 }), create } };
-    const prisma = { $transaction: callback => callback(tx) };
-    await expect(provision(prisma, credentialPath)).rejects.toThrow('already exists');
+    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findMany: jest.fn().mockResolvedValue(ACCOUNTS.map((account, id) => ({ ...account, id, role: 'driver', canHost: false }))), create, update } };
+    await provision({ $transaction: callback => callback(tx) }, credentialPath);
+    expect(update).toHaveBeenCalledWith({ where: { id: 0 }, data: { canHost: true } });
     expect(create).not.toHaveBeenCalled();
     expect(fs.existsSync(credentialPath)).toBe(false);
   });
 
   it('refuses a connection to a different database before looking up accounts', async () => {
-    const findFirst = jest.fn();
-    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'other_database' }]), user: { findFirst } };
+    const findMany = jest.fn();
+    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'other_database' }]), user: { findMany } };
     await expect(provision({ $transaction: callback => callback(tx) }, credentialPath)).rejects.toThrow('Connected database');
-    expect(findFirst).not.toHaveBeenCalled();
+    expect(findMany).not.toHaveBeenCalled();
     expect(fs.existsSync(credentialPath)).toBe(false);
   });
 
   it('creates Bryan with host capability and Kate as driver, each requiring a password change', async () => {
     assertTarget(env, credentialPath);
     const create = jest.fn().mockResolvedValue({ id: 1 });
-    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findFirst: jest.fn().mockResolvedValue(null), create } };
+    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findMany: jest.fn().mockResolvedValue([]), create } };
     const prisma = { $transaction: callback => callback(tx) };
     const log = jest.spyOn(console, 'log').mockImplementation(() => {});
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -97,9 +112,28 @@ describe('guarded dev test account provisioning', () => {
     } finally { log.mockRestore(); error.mockRestore(); }
   });
 
+  it.each(['CI', 'K_SERVICE', 'CLOUD_RUN_JOB'])('rejects non-local execution via %s', flag => {
+    expect(() => assertTarget({ ...env, [flag]: 'true' }, credentialPath)).toThrow('local operator');
+  });
+
+  it('refuses credential overwrite and symlinks before creating users', async () => {
+    fs.writeFileSync(credentialPath, 'existing', { mode: 0o600 });
+    const create = jest.fn();
+    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findMany: jest.fn().mockResolvedValue([]), create } };
+    await expect(provision({ $transaction: callback => callback(tx) }, credentialPath)).rejects.toThrow();
+    expect(fs.readFileSync(credentialPath, 'utf8')).toBe('existing');
+    expect(create).not.toHaveBeenCalled();
+    const link = path.join(directory, 'link.json');
+    fs.symlinkSync(credentialPath, link);
+    tx.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]);
+    await expect(provision({ $transaction: callback => callback(tx) }, link)).rejects.toThrow();
+    expect(fs.readFileSync(credentialPath, 'utf8')).toBe('existing');
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('keeps credentials when transaction acknowledgement fails after account creation', async () => {
     const create = jest.fn().mockResolvedValue({ id: 1 });
-    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findFirst: jest.fn().mockResolvedValue(null), create } };
+    const tx = { $queryRaw: jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: 'parkpal_demo' }]), user: { findMany: jest.fn().mockResolvedValue([]), create } };
     const prisma = { $transaction: async callback => { await callback(tx); throw new Error('connection lost at commit'); } };
     await expect(provision(prisma, credentialPath)).rejects.toThrow('reconcile both database accounts before any retry');
     expect(create).toHaveBeenCalledTimes(2);
