@@ -7,6 +7,7 @@ import { loadAnalyticsOptIn, setAnalyticsOptIn } from '../store/slices/analytics
 import { analyticsAPI } from '../services/api';
 import GeofenceService from '../services/analyticsGeofenceService';
 import { AnalyticsOptInModal } from '../components/AnalyticsOptInModal';
+import { ChangeRequiredPasswordScreen } from '../screens/ChangeRequiredPasswordScreen';
 import { MainStack } from './MainStack';
 import { AuthStack } from "./AuthStack";
 import { AuthTransitionScreen } from '../components/AuthTransitionScreen';
@@ -30,6 +31,7 @@ const AUTH_SUCCESS_TRANSITION_MS = 700;
 export const AppNavigator: React.FC = () => {
   const dispatch = useAppDispatch();
   const { isAuthenticated, checkingAuth, user } = useAppSelector((state) => state.auth);
+  const requiresPasswordChange = isAuthenticated && user?.mustChangePassword === true;
   const { optedIn } = useAppSelector((state) => state.analytics);
   const { colors, isDark } = useTheme();
   const [showOptIn, setShowOptIn] = useState(false);
@@ -103,20 +105,23 @@ export const AppNavigator: React.FC = () => {
 
   // When user logs in: check if we've shown the opt-in prompt before
   useEffect(() => {
-    if (!isAuthenticated) return;
+    let active = true;
+    if (!isAuthenticated || requiresPasswordChange) { setShowOptIn(false); return; }
 
     const checkOptInPrompt = async () => {
       const prompted = await AsyncStorage.getItem(OPT_IN_PROMPTED_KEY);
-      if (!prompted) {
+      if (active && !prompted) {
         setShowOptIn(true);
       }
     };
     checkOptInPrompt();
-  }, [isAuthenticated]);
+    return () => { active = false; };
+  }, [isAuthenticated, requiresPasswordChange]);
 
   // Start/stop geofence service based on auth + opt-in state
   useEffect(() => {
-    if (isAuthenticated && optedIn && user) {
+    let active = true;
+    if (isAuthenticated && !requiresPasswordChange && optedIn && user) {
       const startGeofencing = async () => {
         try {
           const res = await analyticsAPI.getZones();
@@ -130,7 +135,7 @@ export const AppNavigator: React.FC = () => {
             centroidLon: z.centroidLon,
             radiusMeters: z.radiusMeters ?? 300,
           }));
-          if (zones.length > 0) {
+          if (active && zones.length > 0) {
             await GeofenceService.start(zones, Number(user.id), dispatch);
           }
         } catch {
@@ -143,9 +148,10 @@ export const AppNavigator: React.FC = () => {
     }
 
     return () => {
+      active = false;
       GeofenceService.stop();
     };
-  }, [isAuthenticated, optedIn, user?.id]);
+  }, [isAuthenticated, requiresPasswordChange, optedIn, user?.id]);
 
   const handleOptInAccept = async () => {
     await AsyncStorage.setItem(OPT_IN_PROMPTED_KEY, 'true');
@@ -175,6 +181,8 @@ export const AppNavigator: React.FC = () => {
   if (!hasRequestedInitialAuthCheck || checkingAuth || shouldShowAuthTransition) {
     return <AuthTransitionScreen />;
   }
+
+  if (requiresPasswordChange) return <ChangeRequiredPasswordScreen />;
 
   return (
     <NavigationContainer linking={linking} theme={isDark ? darkNavTheme : navTheme}>
