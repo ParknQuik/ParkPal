@@ -104,7 +104,7 @@ describe('knowledge retrieval logic', () => {
       id: 1,
       title: 'Parking Product Types and Guidance',
       section,
-      path: 'docs/PARKING_PRODUCT_TYPES.md',
+      path: 'docs/product.md',
       source: 'product-docs',
       score: 0.8,
       rank: 1,
@@ -131,7 +131,7 @@ describe('knowledge retrieval logic', () => {
         retrievalConfigVersion: 'test',
       },
     });
-    expect(result.citations[0].path).toBe('docs/PARKING_PRODUCT_TYPES.md');
+    expect(result.citations[0].path).toBe('docs/product.md');
     expect(provider.embed).toHaveBeenCalledTimes(1);
     jest.restoreAllMocks();
   });
@@ -218,12 +218,8 @@ describe('knowledge provider and discovery', () => {
     const { loadSourceConfig } = require('../services/knowledge/config');
     const sourceConfig = loadSourceConfig();
     const discovered = discoverDocuments(sourceConfig).map((doc) => doc.sourceId);
-    expect(discovered).toContain('docs/PARKING_PRODUCT_TYPES.md');
-    expect(discovered).toContain('docs/PARKPAL_SYSTEM_ARCHITECTURE.md');
-    expect(discovered).not.toContain('README.md');
-    expect(discovered).not.toContain('docs/phase-completions/HISTORY.md');
-    expect(discovered).not.toContain('docs/plans/rag-dev-handover-2026-07-26.md');
-    expect(discovered).not.toContain('docs/audits-reviews/BACKEND_SECURITY_PERFORMANCE_AUDIT.md');
+    expect(discovered.sort()).toEqual(['README.md', 'docs/product.md']);
+    expect(discovered.every(file => !file.includes('skills') && !file.includes('current-state'))).toBe(true);
   });
 
   test('token estimator is monotonic enough for budgeting', () => {
@@ -353,7 +349,7 @@ describe('knowledge evaluation reporting', () => {
       return [{
         id: guide ? 8 : 9,
         title: guide ? 'Parking Product Types and Guidance' : 'API Versioning Guide',
-        path: guide ? 'docs/PARKING_PRODUCT_TYPES.md' : 'backend/API_VERSIONING_GUIDE.md',
+        path: guide ? 'docs/product.md' : 'backend/API_VERSIONING_GUIDE.md',
         source: 'product-docs',
         section: 'Overview',
         score: 0.9,
@@ -371,7 +367,7 @@ describe('knowledge evaluation reporting', () => {
       confidenceThreshold: 0.1, retrievalConfigVersion: 'test',
     };
     const dataset = [
-      { query: 'Can commercial facility parking be booked?', expectedPath: 'docs/PARKING_PRODUCT_TYPES.md' },
+      { query: 'Can commercial facility parking be booked?', expectedPath: 'docs/product.md' },
       { query: 'What API version should clients use?', expectedPath: 'backend/API_VERSIONING_GUIDE.md' },
       { query: 'Is my current booking paid?', expectedNoAnswer: true },
     ];

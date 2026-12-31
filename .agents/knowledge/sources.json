@@ -1,118 +1,93 @@
 {
   "sources": [
     {
-      "path": ".agents/knowledge/compact/status.jsonl",
-      "type": "compact-jsonl",
-      "subsystem": "status",
-      "priority": "always",
+      "path": "README.md",
+      "subsystem": "overview",
+      "priority": "high",
       "defaultStatus": "current"
     },
     {
-      "path": ".agents/knowledge/compact/roadmap.jsonl",
+      "path": ".agents/knowledge/compact/overview.jsonl",
       "type": "compact-jsonl",
-      "subsystem": "planning",
-      "priority": "always",
-      "defaultStatus": "planned"
+      "subsystem": "overview",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": "AGENTS.md",
+      "subsystem": "workflow",
+      "priority": "high",
+      "defaultStatus": "current"
     },
     {
       "path": ".agents/knowledge/compact/workflow.jsonl",
       "type": "compact-jsonl",
-      "subsystem": "agent-workflow",
-      "priority": "always",
+      "subsystem": "workflow",
+      "priority": "high",
       "defaultStatus": "current"
     },
     {
-      "path": "STATUS_REPORT.md",
+      "path": "docs/product.md",
+      "subsystem": "product",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": ".agents/knowledge/compact/product.jsonl",
+      "type": "compact-jsonl",
+      "subsystem": "product",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": "docs/development.md",
+      "subsystem": "development",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": ".agents/knowledge/compact/development.jsonl",
+      "type": "compact-jsonl",
+      "subsystem": "development",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": "docs/operations.md",
+      "subsystem": "operations",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": ".agents/knowledge/compact/operations.jsonl",
+      "type": "compact-jsonl",
+      "subsystem": "operations",
+      "priority": "high",
+      "defaultStatus": "current"
+    },
+    {
+      "path": "docs/current-state.md",
       "subsystem": "status",
       "priority": "high",
-      "defaultStatus": "current",
-      "statusOverrides": [
-        {
-          "status": "historical",
-          "headingIncludes": ["Historical", "Previously Completed", "Superseded"]
-        },
-        {
-          "status": "historical",
-          "contentIncludes": ["Historical", "Previously Completed", "Superseded"]
-        },
-        {
-          "status": "needs-verification",
-          "contentIncludes": ["recheck", "rechecks", "refresh", "refreshed", "needs verification", "needs refresh"]
-        }
-      ]
-    },
-    {
-      "path": "DOCUMENTATION.md",
-      "subsystem": "docs",
-      "priority": "medium",
       "defaultStatus": "current"
     },
     {
-      "path": "ROADMAP.md",
-      "subsystem": "planning",
-      "priority": "high",
-      "defaultStatus": "planned",
-      "statusOverrides": [
-        {
-          "status": "historical",
-          "dateBefore": "2026-05-01",
-          "contentIncludes": ["February", "March", "April", "launch", "next steps", "Immediate Actions", "This Week"]
-        },
-        {
-          "status": "historical",
-          "headingIncludes": ["Next Steps (This Week)", "Immediate Actions"]
-        },
-        {
-          "status": "historical",
-          "headingIncludes": ["Public Launch", "Launch Week"]
-        }
-      ]
-    },
-    {
-      "path": "TECH_STACK_SUMMARY.md",
-      "subsystem": "architecture",
-      "priority": "high",
-      "defaultStatus": "current"
-    },
-    {
-      "path": "docs/BETA_READINESS_CHECKLIST.md",
+      "path": ".agents/knowledge/compact/status.jsonl",
+      "type": "compact-jsonl",
       "subsystem": "status",
       "priority": "high",
-      "defaultStatus": "needs-verification",
-      "statusOverrides": [
-        {
-          "status": "needs-verification",
-          "contentIncludes": ["recheck", "rechecks", "refresh", "refreshed", "needs verification", "needs refresh"]
-        }
-      ]
+      "defaultStatus": "current"
     },
     {
-      "path": "docs/PARKPAL_SYSTEM_ARCHITECTURE.md",
-      "subsystem": "architecture",
+      "path": "docs/knowledge.md",
+      "subsystem": "knowledge",
       "priority": "high",
       "defaultStatus": "current"
     },
     {
-      "path": "frontend/mobile/TESTING.md",
-      "subsystem": "mobile",
-      "priority": "medium",
-      "defaultStatus": "current"
-    },
-    {
-      "path": "backend/AUTO_CHECKOUT.md",
-      "subsystem": "backend",
-      "priority": "medium",
-      "defaultStatus": "current"
-    },
-    {
-      "path": ".claude/session-start-instructions.md",
-      "subsystem": "agent-workflow",
-      "priority": "medium",
-      "defaultStatus": "needs-verification"
-    },
-    {
-      "path": "docs/agent-knowledge/SESSION_LEARNINGS.md",
-      "subsystem": "agent-workflow",
+      "path": ".agents/knowledge/compact/knowledge.jsonl",
+      "type": "compact-jsonl",
+      "subsystem": "knowledge",
       "priority": "high",
       "defaultStatus": "current"
     },

@@ -1,107 +1,59 @@
 #!/usr/bin/env node
-
 const fs = require('node:fs');
 const path = require('node:path');
-
 const ROOT = path.resolve(__dirname, '../..');
-const LEARNINGS_PATH = path.join(ROOT, 'docs/agent-knowledge/SESSION_LEARNINGS.md');
+const CANONICAL_TARGETS = new Set(['docs/product.md', 'docs/development.md', 'docs/operations.md', 'docs/knowledge.md']);
 
 function parseArgs(argv) {
-  const options = {
-    title: '',
-    summary: '',
-    lessons: [],
-    files: [],
-    verification: [],
-    pr: '',
-    bodyParts: []
-  };
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--title') {
-      options.title = argv[++index] || '';
-    } else if (arg === '--summary') {
-      options.summary = argv[++index] || '';
-    } else if (arg === '--lesson') {
-      options.lessons.push(argv[++index] || '');
-    } else if (arg === '--file') {
-      options.files.push(argv[++index] || '');
-    } else if (arg === '--verification') {
-      options.verification.push(argv[++index] || '');
-    } else if (arg === '--pr') {
-      options.pr = argv[++index] || '';
-    } else {
-      options.bodyParts.push(arg);
-    }
+  const options = { section: '', title: '', summary: '', lessons: [], files: [], verification: [], pr: '', replace: false };
+  const lists = { '--lesson': 'lessons', '--file': 'files', '--verification': 'verification' };
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag === '--replace') { options.replace = true; continue; }
+    const value = argv[++i];
+    if (!value || /[\r\n]/.test(value)) throw new Error(`Provide a single-line value for ${flag}.`);
+    if (lists[flag]) options[lists[flag]].push(value.trim());
+    else if (['--section', '--title', '--summary', '--pr'].includes(flag)) options[flag.slice(2)] = value.trim();
+    else throw new Error(`Unknown argument: ${flag}`);
   }
-
-  options.title = options.title.trim();
-  options.summary = options.summary.trim() || options.bodyParts.join(' ').trim();
-  options.lessons = options.lessons.map((value) => value.trim()).filter(Boolean);
-  options.files = options.files.map((value) => value.trim()).filter(Boolean);
-  options.verification = options.verification.map((value) => value.trim()).filter(Boolean);
-  options.pr = options.pr.trim();
-
-  if (!options.title) {
-    throw new Error('Usage: npm run knowledge:add-learning -- --title "Title" [--summary "..."] [--lesson "..."] [--file path] [--verification "..."] [--pr "#123"]');
+  if (!options.section || !options.title || (!options.summary && !options.lessons.length)) {
+    throw new Error('Usage: knowledge:add-learning -- --section "docs/development.md#Heading" --title "Subject" --lesson "Approved guidance" [--replace]');
   }
-
+  if (/^#|<!--|-->/.test(options.title)) throw new Error('Title must be plain text.');
   return options;
 }
 
-function todayIsoDate() {
-  return new Date().toISOString().slice(0, 10);
+function applyLearning(options, root = ROOT) {
+  const [file, heading, ...extra] = options.section.split('#');
+  if (!CANONICAL_TARGETS.has(file) || !heading || extra.length) throw new Error('Choose an existing stable canonical file#Heading.');
+  const target = path.join(root, file);
+  const lines = fs.readFileSync(target, 'utf8').trimEnd().split(/\r?\n/);
+  const matches = lines.flatMap((line, i) => line === `## ${heading}` ? [i] : []);
+  if (matches.length !== 1) throw new Error('Section heading must exist and be unique.');
+  const start = matches[0];
+  let end = lines.findIndex((line, i) => i > start && /^#{1,2} /.test(line));
+  if (end < 0) end = lines.length;
+  const subheading = `### ${options.title}`;
+  const previous = lines.findIndex((line, i) => i > start && i < end && line === subheading);
+  if (previous >= 0 && !options.replace) throw new Error('Guidance already exists; review it and use --replace after approval.');
+  const block = [subheading, '', ...(options.summary ? [options.summary, ''] : []), ...options.lessons.map(x => `- ${x}`)];
+  if (options.files.length) block.push('', `Evidence: ${options.files.map(x => `\`${x}\``).join(', ')}.`);
+  if (options.verification.length) block.push('', `Validation: ${options.verification.map(x => `\`${x}\``).join('; ')}.`);
+  if (options.pr) block.push('', `Review: ${options.pr}.`);
+  block.push('');
+  if (previous >= 0) {
+    let stop = lines.findIndex((line, i) => i > previous && i < end && /^### /.test(line));
+    if (stop < 0) stop = end;
+    lines.splice(previous, stop - previous, ...block);
+  } else lines.splice(end, 0, '', ...block);
+  fs.writeFileSync(target, lines.join('\n').trimEnd() + '\n');
+  return file;
 }
 
-function formatBlock(options) {
-  const lines = [
-    '',
-    `## ${todayIsoDate()} - ${options.title}`,
-    ''
-  ];
-
-  if (options.pr) {
-    lines.push(`- PR/session: ${options.pr}`);
-  }
-
-  if (options.summary) {
-    lines.push(`- Summary: ${options.summary}`);
-  }
-
-  if (options.lessons.length > 0) {
-    lines.push('- Lessons:');
-    options.lessons.forEach((lesson) => lines.push(`  - ${lesson}`));
-  }
-
-  if (options.files.length > 0) {
-    lines.push('- Relevant files:');
-    options.files.forEach((filePath) => lines.push(`  - \`${filePath}\``));
-  }
-
-  if (options.verification.length > 0) {
-    lines.push('- Verification:');
-    options.verification.forEach((command) => lines.push(`  - \`${command}\``));
-  }
-
-  if (!options.summary && options.lessons.length === 0 && options.files.length === 0 && options.verification.length === 0) {
-    lines.push('- Summary: Curated session learning. Add concrete lessons, files, and verification before relying on this entry for routing.');
-  }
-
-  lines.push('');
-  return lines.join('\n');
+if (require.main === module) {
+  try {
+    const file = applyLearning(parseArgs(process.argv.slice(2)));
+    console.log(`Updated approved guidance in ${file}; refresh mirrors and index.`);
+  } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-
-function main() {
-  const options = parseArgs(process.argv.slice(2));
-  fs.mkdirSync(path.dirname(LEARNINGS_PATH), { recursive: true });
-  fs.appendFileSync(LEARNINGS_PATH, formatBlock(options), 'utf8');
-  console.log(`Appended learning to ${path.relative(ROOT, LEARNINGS_PATH)}.`);
-}
-
-try {
-  main();
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
-}
+module.exports = { parseArgs, applyLearning };

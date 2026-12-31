@@ -1,0 +1,30 @@
+[
+  {
+    "query": "What API version should clients use?",
+    "expectedPath": "README.md"
+  },
+  {
+    "query": "Is my current booking paid?",
+    "expectedNoAnswer": true
+  },
+  {
+    "query": "Can I book commercial facility parking?",
+    "expectedPath": "docs/product.md"
+  },
+  {
+    "query": "What does a circling time estimate say about parking availability?",
+    "expectedPath": "docs/product.md"
+  },
+  {
+    "query": "What API version should mobile and web clients use?",
+    "expectedPath": "README.md"
+  },
+  {
+    "query": "How do fixed and open rentals handle cash payment?",
+    "expectedPath": "docs/product.md"
+  },
+  {
+    "query": "When can verified partner occupancy counts be shown?",
+    "expectedPath": "docs/product.md"
+  }
+]

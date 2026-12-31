@@ -90,7 +90,8 @@ function formatCompactContext(query, rows, warnings, modelRouting = selectModelF
         `score=${row.score}`,
         row.compactDate ? `d=${row.compactDate}` : null,
         row.isStale ? 'stale=yes' : null,
-        `txt=${row.compactText || row.summary}`
+        `purpose=${row.purpose || row.compactText || row.summary}`,
+        `skills=${(row.skills || []).join(",") || "none"}`
       ].filter(Boolean);
       lines.push(parts.join(' '));
     });
@@ -138,7 +139,8 @@ function formatVerboseContext(query, rows, warnings, modelRouting = selectModelF
       if (row.staleReason) {
         lines.push(`   staleReason: ${row.staleReason}`);
       }
-      lines.push(`   summary: ${row.summary}`);
+      lines.push(`   purpose: ${row.purpose || row.summary}`);
+      lines.push(`   skills: ${(row.skills || []).join(", ") || "none"}`);
     });
   }
 

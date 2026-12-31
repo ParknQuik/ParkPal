@@ -11,21 +11,9 @@ const TASK_CONTEXT_LIMIT = 3;
 const REAL_STARTUP_FILE = 'AGENTS.md';
 
 const OLD_BASELINE_FILES = {
-  minimal: [
-    'STATUS_REPORT.md'
-  ],
-  common: [
-    'STATUS_REPORT.md',
-    'docs/BETA_READINESS_CHECKLIST.md',
-    '.claude/session-start-instructions.md'
-  ],
-  broad: [
-    'STATUS_REPORT.md',
-    'ROADMAP.md',
-    'DOCUMENTATION.md',
-    'docs/BETA_READINESS_CHECKLIST.md',
-    '.claude/session-start-instructions.md'
-  ]
+  minimal: ['README.md'],
+  common: ['README.md', 'AGENTS.md'],
+  broad: ['README.md', 'AGENTS.md', 'docs/development.md', 'docs/operations.md']
 };
 
 function runNodeScript(scriptName, args) {
@@ -204,17 +192,17 @@ function main() {
     ),
     measurePayload(
       'old:minimal',
-      `npm run knowledge:query -- "${INTENT}" + STATUS_REPORT.md`,
+      `npm run knowledge:query -- "${INTENT}" + handbook files`,
       `${queryOutput}\n\n${buildFullFilePayload(OLD_BASELINE_FILES.minimal)}`
     ),
     measurePayload(
       'old:common',
-      `npm run knowledge:query -- "${INTENT}" + STATUS_REPORT.md + beta checklist + startup instructions`,
+      `npm run knowledge:query -- "${INTENT}" + handbook files`,
       `${queryOutput}\n\n${buildFullFilePayload(OLD_BASELINE_FILES.common)}`
     ),
     measurePayload(
       'old:broad',
-      `npm run knowledge:query -- "${INTENT}" + STATUS_REPORT.md + ROADMAP.md + DOCUMENTATION.md + beta checklist + startup instructions`,
+      `npm run knowledge:query -- "${INTENT}" + handbook files`,
       `${queryOutput}\n\n${buildFullFilePayload(OLD_BASELINE_FILES.broad)}`
     )
   ];

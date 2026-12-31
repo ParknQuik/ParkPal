@@ -41,7 +41,10 @@
     "perf:k6:spike": "k6 run performance-testing/k6/spike-test.js",
     "perf:lighthouse": "cd performance-testing/lighthouse && lhci autorun",
     "perf:lighthouse:mobile": "cd performance-testing/lighthouse && lhci autorun --config=.lighthouserc-mobile.json",
-    "perf:all": "npm run perf:load && npm run perf:k6:load && npm run perf:lighthouse"
+    "perf:all": "npm run perf:load && npm run perf:k6:load && npm run perf:lighthouse",
+    "graph:docs": "node scripts/knowledge/graph-docs.js",
+    "graph:docs:check": "node scripts/knowledge/graph-docs.js --check",
+    "knowledge:docs-check": "node scripts/knowledge/docs-check.js"
   },
   "dependencies": {
     "@types/react": "~19.2.10",

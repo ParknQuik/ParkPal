@@ -5,6 +5,7 @@ graphify-out/
 .agents/archive/
 .codex/archive/
 .codex/skills/
+.agents/skills/
 .claude/skills/
 .vscode/
 **/.vscode/

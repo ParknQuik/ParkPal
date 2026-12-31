@@ -246,7 +246,7 @@ Create webhook pointing to: https://your-domain.com/api/v1/payments/webhook" \
 
 create_secret "google-maps-api-key" \
     "Existing Google Maps client key for the legacy config endpoint" \
-    "Keep the deployed client restrictions during rollout. See docs/GOOGLE_MAPS_SETUP.md." \
+    "Keep the deployed client restrictions during rollout. See docs/development.md." \
     "" \
     true
 
@@ -258,7 +258,7 @@ create_secret "google-places-api-key" \
     "Hosted backend Google Places API key" \
     "Get from: https://console.cloud.google.com/apis/credentials
 Enable: Places API (New) and Places API (legacy).
-Restrict this key to verified Cloud Run egress IPs. See docs/GOOGLE_MAPS_SETUP.md." \
+Restrict this key to verified Cloud Run egress IPs. See docs/development.md." \
     "" \
     true
 

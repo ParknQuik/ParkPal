@@ -12,13 +12,8 @@ const DEFAULT_LIMIT = 8;
 const STARTUP_LIMIT = 1;
 const TASK_CONTEXT_LIMIT = 3;
 const BROAD_DOC_PATHS = new Set([
-  'STATUS_REPORT.md',
-  'ROADMAP.md',
-  'DOCUMENTATION.md',
-  'docs/BETA_READINESS_CHECKLIST.md',
-  '.agents/knowledge/compact/status.jsonl',
-  '.agents/knowledge/compact/workflow.jsonl',
-  '.agents/knowledge/compact/roadmap.jsonl'
+  'README.md', 'AGENTS.md', 'docs/development.md', 'docs/operations.md',
+  ...['overview', 'workflow', 'development', 'operations'].map(name => '.agents/knowledge/compact/' + name + '.jsonl')
 ]);
 const HIGH_RISK_TERMS = [
   'auth',

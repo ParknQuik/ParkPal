@@ -1,0 +1,435 @@
+{
+  "sections": [
+    {
+      "source": "README.md",
+      "heading": "Applications",
+      "purpose": "Application/API architecture and the separate product and agent knowledge stores.",
+      "tags": [
+        "API",
+        "architecture",
+        "applications",
+        "overview"
+      ],
+      "skills": []
+    },
+    {
+      "source": "README.md",
+      "heading": "Task starting points",
+      "purpose": "Choose a canonical handbook section for the selected task.",
+      "tags": [
+        "orientation",
+        "starting",
+        "points"
+      ],
+      "skills": []
+    },
+    {
+      "source": "AGENTS.md",
+      "heading": "Startup",
+      "purpose": "Minimal orientation: rebuild index, verify Git, select a task.",
+      "tags": [
+        "startup",
+        "orientation",
+        "start"
+      ],
+      "skills": []
+    },
+    {
+      "source": "AGENTS.md",
+      "heading": "Selected task",
+      "purpose": "Read selected citations and skills; preserve edits and follow approval rules.",
+      "tags": [
+        "agent",
+        "workflow",
+        "selected",
+        "task"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    },
+    {
+      "source": "docs/product.md",
+      "heading": "Parking product distinctions",
+      "purpose": "Distinguish bookable hosts, commercial previews, crowd search time and partner occupancy.",
+      "tags": [
+        "parking",
+        "product",
+        "distinctions",
+        "availability",
+        "capacity"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    },
+    {
+      "source": "docs/product.md",
+      "heading": "Host bookings and payments",
+      "purpose": "Fixed/open reservations, cash confirmation, checkout and payment failure semantics.",
+      "tags": [
+        "host",
+        "booking",
+        "fixed",
+        "open",
+        "cash",
+        "payment"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/product.md",
+      "heading": "Commercial previews and circling guidance",
+      "purpose": "Non-bookable discovery and consented crowd estimates with sample and freshness requirements.",
+      "tags": [
+        "commercial",
+        "preview",
+        "circling",
+        "time",
+        "crowd",
+        "guidance"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/product.md",
+      "heading": "Verified partner occupancy",
+      "purpose": "Independent verified operator counts expire with source freshness.",
+      "tags": [
+        "partner",
+        "occupancy",
+        "available",
+        "occupied",
+        "counts"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/product.md",
+      "heading": "Mobile Explore and shared UI",
+      "purpose": "Preserve GPS recentering, viewport discovery, shared loading states and listing media rules.",
+      "tags": [
+        "mobile",
+        "Explore",
+        "recenter",
+        "GPS",
+        "UI",
+        "photos"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/product.md",
+      "heading": "Static knowledge and live data",
+      "purpose": "Use live application data for member records and current availability.",
+      "tags": [
+        "static",
+        "knowledge",
+        "live",
+        "account",
+        "booking"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/development.md",
+      "heading": "Local development setup",
+      "purpose": "Install dependencies and configure separate local application and knowledge databases.",
+      "tags": [
+        "local",
+        "development",
+        "setup"
+      ],
+      "skills": [
+        "backend-diagnostics"
+      ]
+    },
+    {
+      "source": "docs/development.md",
+      "heading": "Database and startup",
+      "purpose": "Migrate local databases, start API/web and configure platform-restricted Maps keys.",
+      "tags": [
+        "database",
+        "startup",
+        "maps",
+        "setup"
+      ],
+      "skills": [
+        "backend-diagnostics"
+      ]
+    },
+    {
+      "source": "docs/development.md",
+      "heading": "Tests",
+      "purpose": "Select contract, backend, web and mobile package checks and verify local test targets.",
+      "tags": [
+        "test",
+        "testing",
+        "validation",
+        "package",
+        "checks"
+      ],
+      "skills": [
+        "test-runner"
+      ]
+    },
+    {
+      "source": "docs/development.md",
+      "heading": "Two-phone mobile demo",
+      "purpose": "Run LAN development clients and guarded host/driver provisioning, then exercise the booking journey.",
+      "tags": [
+        "mobile",
+        "demo",
+        "two",
+        "phone",
+        "provisioning",
+        "first",
+        "password"
+      ],
+      "skills": [
+        "test-runner"
+      ]
+    },
+    {
+      "source": "docs/development.md",
+      "heading": "Migration boundaries",
+      "purpose": "Keep app and pgvector migrations separate; verify targets and preserve checksums.",
+      "tags": [
+        "migration",
+        "prisma",
+        "schema",
+        "checksum"
+      ],
+      "skills": [
+        "backend-diagnostics"
+      ]
+    },
+    {
+      "source": "docs/development.md",
+      "heading": "Environment and diagnostics",
+      "purpose": "Verify environment loaders, local seed state, secrets and available diagnostic scripts.",
+      "tags": [
+        "environment",
+        "diagnostics",
+        "auth",
+        "test",
+        "setup"
+      ],
+      "skills": [
+        "backend-diagnostics"
+      ]
+    },
+    {
+      "source": "docs/operations.md",
+      "heading": "Deployment and promotion",
+      "purpose": "Stage an immutable candidate at zero traffic, review acceptance and use protected promotion.",
+      "tags": [
+        "deploy",
+        "deployment",
+        "release",
+        "candidate",
+        "promotion"
+      ],
+      "skills": [
+        "gcp-cloud-run"
+      ]
+    },
+    {
+      "source": "docs/operations.md",
+      "heading": "Health and serving revision",
+      "purpose": "Read traffic and image evidence, then verify API health, search and browser connectivity.",
+      "tags": [
+        "health",
+        "serving",
+        "revision",
+        "live",
+        "deployment",
+        "status"
+      ],
+      "skills": [
+        "deployment-status"
+      ]
+    },
+    {
+      "source": "docs/operations.md",
+      "heading": "Rollback",
+      "purpose": "Restore the recorded prior revision, verify traffic/health and retain database migrations.",
+      "tags": [
+        "rollback",
+        "restore",
+        "traffic",
+        "previous",
+        "revision"
+      ],
+      "skills": [
+        "gcp-cloud-run"
+      ]
+    },
+    {
+      "source": "docs/operations.md",
+      "heading": "Configuration and security verification",
+      "purpose": "Verify environment, identities, numbered secrets, TLS, CORS and CSP against current workflows.",
+      "tags": [
+        "security",
+        "configuration",
+        "redis",
+        "tls",
+        "secret",
+        "CORS",
+        "CSP"
+      ],
+      "skills": [
+        "gcp-cloud-run"
+      ]
+    },
+    {
+      "source": "docs/operations.md",
+      "heading": "Cost and resource safeguards",
+      "purpose": "Refresh whole-project forecast, spend controls, tag limits and Upstash plan/usage before release.",
+      "tags": [
+        "budget",
+        "cost",
+        "billing",
+        "forecast",
+        "Upstash",
+        "Free",
+        "cap"
+      ],
+      "skills": [
+        "gcp-cost-monitor"
+      ]
+    },
+    {
+      "source": "docs/current-state.md",
+      "heading": "Current project status",
+      "purpose": "Dated local branch/HEAD and preserved work; recheck Git and distinguish remote/live evidence.",
+      "tags": [
+        "current",
+        "project",
+        "status",
+        "continue",
+        "work",
+        "progress"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/current-state.md",
+      "heading": "Mobile demo acceptance",
+      "purpose": "Track unfinished device login, discovery, cash booking and host acceptance.",
+      "tags": [
+        "mobile",
+        "demo",
+        "acceptance",
+        "unfinished",
+        "device"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/current-state.md",
+      "heading": "Deployment evidence and next actions",
+      "purpose": "Live revision, billing and cloud health remain unverified until current evidence is collected.",
+      "tags": [
+        "deployment",
+        "evidence",
+        "next",
+        "actions",
+        "pending"
+      ],
+      "skills": []
+    },
+    {
+      "source": "docs/knowledge.md",
+      "heading": "Selective retrieval",
+      "purpose": "Route startup/task queries within budgets; read cited canonical sections and relevant skills.",
+      "tags": [
+        "knowledge",
+        "retrieval",
+        "selective",
+        "context",
+        "budgets"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    },
+    {
+      "source": "docs/knowledge.md",
+      "heading": "Canonical ownership and maintenance",
+      "purpose": "Maintain source manifests, curated mirrors, source routes and retrieval checks.",
+      "tags": [
+        "knowledge",
+        "maintenance",
+        "compact",
+        "source",
+        "manifests"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    },
+    {
+      "source": "docs/knowledge.md",
+      "heading": "Graphify and document coverage",
+      "purpose": "Use precise graph lookups, extract Markdown separately and verify sections and local wiki links.",
+      "tags": [
+        "graphify",
+        "graph",
+        "document",
+        "section",
+        "wiki",
+        "extraction"
+      ],
+      "skills": [
+        "graphify"
+      ]
+    },
+    {
+      "source": "docs/knowledge.md",
+      "heading": "Skill selection",
+      "purpose": "Load only skills and references needed for the requested task.",
+      "tags": [
+        "skill",
+        "selection",
+        "routing"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    },
+    {
+      "source": "docs/knowledge.md",
+      "heading": "Approved knowledge capture",
+      "purpose": "Capture approved reusable guidance in its canonical section; keep dated evidence separate.",
+      "tags": [
+        "learning",
+        "lessons",
+        "capture",
+        "approval"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    },
+    {
+      "source": "docs/knowledge.md",
+      "heading": "Plan and task handoff",
+      "purpose": "Verify explicit task request, exact model catalog, complete plan, byte limits and checkout context.",
+      "tags": [
+        "plan",
+        "task",
+        "handoff",
+        "model",
+        "routing",
+        "commit",
+        "push",
+        "post",
+        "merge"
+      ],
+      "skills": [
+        "parkpal-knowledge"
+      ]
+    }
+  ]
+}

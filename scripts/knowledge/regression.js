@@ -25,15 +25,13 @@ const QUERY_SPECS = [
     query: 'fix Explore driver choices: compare nearby parking and find the best option for my needs, including commercial availability and bookable host spaces',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
-      'docs/PARKPAL_SYSTEM_ARCHITECTURE.md',
+      'docs/development.md',
       'frontend/mobile/src/screens/ExploreMap.tsx',
       'frontend/mobile/src/screens/HomeDashboard.tsx',
       'backend/controllers/marketplaceController.js',
@@ -43,9 +41,9 @@ const QUERY_SPECS = [
       'frontend/mobile/src/__tests__/screens/ExploreMap.test.tsx'
     ],
     rejectedFirstPaths: [
-      'STATUS_REPORT.md',
-      'ROADMAP.md',
-      '.agents/knowledge/compact/status.jsonl'
+      'docs/operations.md',
+      'README.md',
+      '.agents/knowledge/compact/operations.jsonl'
     ],
     requireTopPath: '.agents/knowledge/source-map.json'
   },
@@ -53,12 +51,10 @@ const QUERY_SPECS = [
     query: 'cash payment 403 booking modal PaymentScreen',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/screens/PaymentScreen.tsx',
@@ -69,12 +65,10 @@ const QUERY_SPECS = [
     query: 'React hook order useStatusBarStyle QRScannerScreen',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/screens/QRScannerScreen.tsx',
@@ -85,12 +79,10 @@ const QUERY_SPECS = [
     query: 'payment page MaterialCommunityIcons emoji cash',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/screens/PaymentScreen.tsx'
@@ -100,12 +92,10 @@ const QUERY_SPECS = [
     query: 'mobile list loading retry failure MyListings MyBookings',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/components/ListState.tsx',
@@ -117,29 +107,24 @@ const QUERY_SPECS = [
     query: 'Google parking candidate scan scheduler admin routes',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'backend/services/parkingCandidateScanService.js',
-      'backend/services/parkingCandidateScanScheduler.js',
-      'backend/routes/admin.js'
+            'backend/routes/admin.js'
     ]
   },
   {
     query: 'backend Invalid credentials seed local Postgres tests',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'backend/prisma/seed.js',
@@ -152,12 +137,10 @@ const QUERY_SPECS = [
     group: 'session-aware',
     expectedPaths: [
       '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md',
       '.agents/knowledge/compact/workflow.jsonl'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'scripts/knowledge/build-index.js',
@@ -175,17 +158,16 @@ const QUERY_SPECS = [
       '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
-      '.agents/knowledge/README.md',
+      'AGENTS.md',
       '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md',
       'scripts/knowledge/regression.js',
       'scripts/knowledge/context.js'
     ],
     rejectedFirstPaths: [
-      'STATUS_REPORT.md',
-      'ROADMAP.md',
-      'DOCUMENTATION.md',
-      '.agents/knowledge/compact/status.jsonl',
+      'docs/operations.md',
+      'README.md',
+      'docs/development.md',
+      '.agents/knowledge/compact/operations.jsonl',
       '.agents/knowledge/compact/workflow.jsonl'
     ]
   },
@@ -193,12 +175,10 @@ const QUERY_SPECS = [
     query: 'my listings add listing 400 error',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/screens/ListYourSpot.tsx',
@@ -213,12 +193,10 @@ const QUERY_SPECS = [
     query: 'ListYourSpot createListing photos file URI validation 400',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/screens/ListYourSpot.tsx',
@@ -231,12 +209,10 @@ const QUERY_SPECS = [
     query: 'host listing create photo upload 400',
     group: 'session-aware',
     expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedAnyPaths: [
-      '.agents/knowledge/source-map.json',
-      'docs/agent-knowledge/SESSION_LEARNINGS.md'
+      '.agents/knowledge/source-map.json'
     ],
     expectedReferences: [
       'frontend/mobile/src/screens/ListYourSpot.tsx',
@@ -299,121 +275,23 @@ const QUERY_SPECS = [
       'backend/tests/auth.test.js'
     ]
   },
-  {
-    query: 'current project status',
-    group: 'current-status',
-    expectedPaths: [
-      '.agents/knowledge/compact/status.jsonl',
-      'STATUS_REPORT.md',
-      'docs/BETA_READINESS_CHECKLIST.md'
-    ],
-    expectedReferences: [
-      'src/navigation/types.ts',
-      'src/screens/MyBookingsScreen.tsx'
-    ],
-    requireTopPath: '.agents/knowledge/compact/status.jsonl'
-  },
-  {
-    query: 'continue roadmap next steps current gaps blockers',
-    group: 'current-status',
-    expectedPaths: [
-      '.agents/knowledge/compact/roadmap.jsonl',
-      '.agents/knowledge/compact/status.jsonl',
-      'STATUS_REPORT.md',
-      'docs/BETA_READINESS_CHECKLIST.md'
-    ],
-    expectedReferences: [
-      'src/navigation/types.ts',
-      'src/screens/MyBookingsScreen.tsx'
-    ],
-    requireTopPath: '.agents/knowledge/compact/roadmap.jsonl'
-  },
-  {
-    query: 'mobile header dark mode',
-    group: 'routing',
-    expectedPaths: [
-      '.agents/knowledge/source-map.json',
-      'STATUS_REPORT.md'
-    ],
-    expectedReferences: [
-      'frontend/mobile/src/components/AppHeader.tsx',
-      'frontend/mobile/src/hooks/useStatusBarStyle.ts',
-      'frontend/mobile/src/theme/colors.ts'
-    ]
-  },
-  {
-    query: 'post merge status report dev current gaps blockers',
-    group: 'current-status',
-    expectedPaths: [
-      '.agents/knowledge/compact/status.jsonl',
-      'STATUS_REPORT.md',
-      'docs/BETA_READINESS_CHECKLIST.md'
-    ],
-    expectedReferences: [
-      'src/navigation/types.ts',
-      'src/screens/MyBookingsScreen.tsx'
-    ],
-    rejectedReferences: [
-      '.agents/knowledge/sources.js',
-      'src/screens/MyBookingsScreen.ts'
-    ],
-    requireTopPath: '.agents/knowledge/compact/status.jsonl'
-  }
 ];
-
 const CONTEXT_SPECS = [
-  {
-    query: 'fix Explore driver choices: compare nearby parking and find the best option for my needs, including commercial availability and bookable host spaces',
-    requiredFirstPath: '.agents/knowledge/source-map.json',
-    requiredFirstSummaryContains: 'Explore driver parking choices',
-    rejectedBeforeFirstPath: [
-      '.agents/knowledge/compact/status.jsonl',
-      '.agents/knowledge/compact/roadmap.jsonl',
-      'STATUS_REPORT.md'
-    ]
-  },
-  {
-    query: 'mobile signup 400 authSlice AuthScreen',
-    requiredFirstPath: '.agents/knowledge/source-map.json',
-    rejectedBeforeFirstPath: [
-      '.agents/knowledge/compact/status.jsonl',
-      '.agents/knowledge/compact/workflow.jsonl',
-      'STATUS_REPORT.md'
-    ]
-  },
-  {
-    query: 'retrieval miss broad docs source-map route vector database',
-    requiredFirstPath: '.agents/knowledge/source-map.json',
-    rejectedBeforeFirstPath: [
-      '.agents/knowledge/compact/status.jsonl',
-      '.agents/knowledge/compact/workflow.jsonl',
-      'STATUS_REPORT.md',
-      'ROADMAP.md',
-      'DOCUMENTATION.md'
-    ]
-  },
-  {
-    query: 'end-of-task knowledge review propose lesson for approval',
-    requiredFirstPath: '.agents/knowledge/README.md'
-  }
+  { query: 'startup', requiredFirstPath: 'AGENTS.md' },
+  { query: 'current project status', requiredFirstPath: 'docs/current-state.md' },
+  { query: 'local development setup', requiredFirstPath: 'docs/development.md' },
+  { query: 'deployment and promotion', requiredFirstPath: 'docs/operations.md' },
+  { query: 'plan and task handoff', requiredFirstPath: 'docs/knowledge.md' },
+  { query: 'mobile demo setup', requiredFirstPath: 'docs/development.md' },
+  { query: 'circling time commercial preview', requiredFirstPath: 'docs/product.md' },
+  { query: 'rollback', requiredFirstPath: 'docs/operations.md' },
+  { query: 'package tests', requiredFirstPath: 'docs/development.md' }
 ];
 
 const OLD_BASELINE_FILES = {
-  minimal: [
-    'STATUS_REPORT.md'
-  ],
-  common: [
-    'STATUS_REPORT.md',
-    'docs/BETA_READINESS_CHECKLIST.md',
-    '.claude/session-start-instructions.md'
-  ],
-  broad: [
-    'STATUS_REPORT.md',
-    'ROADMAP.md',
-    'DOCUMENTATION.md',
-    'docs/BETA_READINESS_CHECKLIST.md',
-    '.claude/session-start-instructions.md'
-  ]
+  minimal: ['README.md'],
+  common: ['README.md', 'AGENTS.md'],
+  broad: ['README.md', 'AGENTS.md', 'docs/development.md', 'docs/operations.md']
 };
 
 function parseArgs(argv) {
@@ -693,6 +571,9 @@ function checkContextRouting(root, dbPath, spec) {
 
   return {
     query: spec.query,
+    contextTokens: Math.ceil(output.length / 4),
+    uniqueCitations: new Set(citations.map(c => `${c.sourcePath}:${c.startLine}`)).size === citations.length,
+    skills: output.match(/skills=[^\n]+/g) || [],
     paths,
     firstPath: paths[0] || null,
     firstSummary,
@@ -793,6 +674,10 @@ function compareTokenSavings(baselineScenarios, currentScenarios) {
 }
 
 function measureTokenSavings(root, dbPath) {
+  // Use the historical corpus only when measuring an archived pre-handbook checkout.
+  const baselineFiles = fs.existsSync(path.join(root, 'docs/development.md'))
+    ? OLD_BASELINE_FILES
+    : { ...OLD_BASELINE_FILES, broad: ['README.md', 'AGENTS.md', 'DOCUMENTATION.md', 'STATUS_REPORT.md'] };
   const intent = 'current project status';
   const env = { KNOWLEDGE_DB_PATH: dbPath };
   const startupContextOutput = runNodeScript(root, 'scripts/knowledge/context.js', [
@@ -832,18 +717,18 @@ function measureTokenSavings(root, dbPath) {
     ),
     measurePayload(
       'old:minimal',
-      `npm run knowledge:query -- "${intent}" + STATUS_REPORT.md`,
-      `${queryOutput}\n\n${buildFullFilePayload(root, OLD_BASELINE_FILES.minimal)}`
+      `npm run knowledge:query -- "${intent}" + handbook files`,
+      `${queryOutput}\n\n${buildFullFilePayload(root, baselineFiles.minimal)}`
     ),
     measurePayload(
       'old:common',
-      `npm run knowledge:query -- "${intent}" + STATUS_REPORT.md + beta checklist + startup instructions`,
-      `${queryOutput}\n\n${buildFullFilePayload(root, OLD_BASELINE_FILES.common)}`
+      `npm run knowledge:query -- "${intent}" + handbook files`,
+      `${queryOutput}\n\n${buildFullFilePayload(root, baselineFiles.common)}`
     ),
     measurePayload(
       'old:broad',
-      `npm run knowledge:query -- "${intent}" + STATUS_REPORT.md + ROADMAP.md + DOCUMENTATION.md + beta checklist + startup instructions`,
-      `${queryOutput}\n\n${buildFullFilePayload(root, OLD_BASELINE_FILES.broad)}`
+      `npm run knowledge:query -- "${intent}" + handbook files`,
+      `${queryOutput}\n\n${buildFullFilePayload(root, baselineFiles.broad)}`
     )
   ];
   const comparisonBaseline = scenarios.find((scenario) => scenario.name === 'follow-up:compact-context-plus-records');
@@ -926,6 +811,9 @@ function validateContextChecks(contextChecks) {
   const failures = [];
 
   for (const check of contextChecks) {
+    if (!check.uniqueCitations || check.contextTokens >= FOLLOW_UP_TOKEN_BUDGET || !check.skills.length) {
+      failures.push(`${check.query}: duplicate citations, missing skill routing, or context exceeds budget.`);
+    }
     if (check.firstPath !== check.requiredFirstPath) {
       failures.push(
         `${check.query}: compact context first citation is ${check.firstPath || 'none'}, expected ${check.requiredFirstPath}.`
@@ -953,25 +841,9 @@ function validateContextChecks(contextChecks) {
 }
 
 function validateCapturePolicy(root = ROOT) {
-  const skillPath = path.join(root, '.agents/skills/parkpal-knowledge/SKILL.md');
-  const readmePath = path.join(root, '.agents/knowledge/README.md');
-  const skill = fs.readFileSync(skillPath, 'utf8');
-  const readme = fs.readFileSync(readmePath, 'utf8');
-  const failures = [];
-
-  for (const [label, content] of [['skill', skill], ['README', readme]]) {
-    if (!/wait for (the )?user(?:'s)? approval/i.test(content)) {
-      failures.push(`${label}: capture policy must require user approval before writing.`);
-    }
-    if (!/session_learnings\.md/i.test(content) || !/source-map\.json/i.test(content)) {
-      failures.push(`${label}: capture policy must distinguish session learnings and source-map routing.`);
-    }
-  }
-
-  if (!/say\s+nothing\s+about\s+knowledge\s+capture/i.test(skill)) {
-    failures.push('skill: no-candidate policy must avoid capture chatter.');
-  }
-  return failures;
+  const handbook = readRepoFile(root, 'docs/knowledge.md');
+  return /wait for user approval/i.test(handbook) && handbook.includes('source-map.json')
+    ? [] : ['Agent handbook must document approval for capturing lessons and the source map.'];
 }
 
 function formatReport(report) {
