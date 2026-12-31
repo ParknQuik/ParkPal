@@ -26,7 +26,7 @@ function isDemoSocket(socketPath) {
   return temporaryRoots().some(root => directory === root || directory.startsWith(`${root}${path.sep}`));
 }
 
-function assertTarget(env, credentialPath) {
+function assertDatabaseTarget(env) {
   if (env.CI || env.K_SERVICE || env.CLOUD_RUN_JOB) throw new Error('Run this command only from a local operator terminal.');
   if (env.SEED_INVITE_ONLY !== 'true') throw new Error('SEED_INVITE_ONLY must be true.');
   const invited = (env.SEED_INVITED_EMAILS || '').split(',').map(normalizeEmail);
@@ -43,6 +43,10 @@ function assertTarget(env, credentialPath) {
       !isDemoSocket(url.searchParams.get('host'))) {
     throw new Error(`DATABASE_URL must use the ${DATABASE} database through a Unix socket for ${INSTANCE}.`);
   }
+}
+
+function assertTarget(env, credentialPath) {
+  assertDatabaseTarget(env);
   if (!credentialPath || !path.isAbsolute(credentialPath)) {
     throw new Error('Provide an absolute --credentials-file path under the OS temporary directory.');
   }
@@ -57,22 +61,31 @@ async function provision(prisma, credentialPath) {
   let credentialCreated = false;
   try {
     await prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(86420373)`;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(86420373)::text`;
       const [connected] = await tx.$queryRaw`SELECT current_database() AS name`;
       if (connected?.name !== DATABASE) throw new Error('Connected database does not match the verified demo database.');
-      const existing = await tx.user.findFirst({ where: { OR: ACCOUNTS.map(({ email }) => ({ email: { equals: email, mode: 'insensitive' } })) } });
-      if (existing) throw new Error('At least one test account already exists; refusing to alter accounts or issue credentials.');
-      const credentials = ACCOUNTS.map(account => ({
+      const existing = await tx.user.findMany({ where: { OR: ACCOUNTS.map(({ email }) => ({ email: { equals: email, mode: 'insensitive' } })) } });
+      for (const account of ACCOUNTS) {
+        const matches = existing.filter(user => normalizeEmail(user.email) === account.email);
+        if (matches.length > 1) throw new Error('Duplicate account email; reconcile before provisioning.');
+        if (matches[0] && !['driver', 'host'].includes(matches[0].role)) throw new Error('Unexpected privileged account; reconcile before provisioning.');
+        if (!account.canHost && matches[0] && (matches[0].role !== 'driver' || matches[0].canHost)) throw new Error('Kate is not a driver-only account; reconcile without altering existing data.');
+      }
+      const missing = ACCOUNTS.filter(account => !existing.some(user => normalizeEmail(user.email) === account.email));
+      const credentials = missing.map(account => ({
         email: account.email,
         password: `Pq-${crypto.randomBytes(24).toString('base64url')}!7a`,
       }));
+      const bryan = existing.find(user => normalizeEmail(user.email) === ACCOUNTS[0].email);
+      if (bryan && !bryan.canHost) await tx.user.update({ where: { id: bryan.id }, data: { canHost: true } });
+      if (!credentials.length) return;
       const fd = fs.openSync(credentialPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
       credentialCreated = true;
       try {
         fs.writeFileSync(fd, `${JSON.stringify(credentials, null, 2)}\n`, { encoding: 'utf8' });
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
-      for (const account of ACCOUNTS) {
+      for (const account of missing) {
         const password = credentials.find(item => item.email === account.email).password;
         await tx.user.create({ data: {
           email: account.email, name: account.name, role: 'driver', canHost: account.canHost,
@@ -97,7 +110,7 @@ async function main() {
   const prisma = require('../config/prisma');
   try {
     await provision(prisma, credentialPath);
-    console.log('Created two invited test accounts. Temporary credentials were saved to the restricted local file.');
+    console.log('Provisioning complete. Existing credentials were preserved; credentials for newly created accounts, if any, are in the restricted local file.');
   } finally { await prisma.$disconnect(); }
 }
 
@@ -105,4 +118,4 @@ if (require.main === module) {
   main().catch(error => { console.error(error.message); process.exitCode = 1; });
 }
 
-module.exports = { assertTarget, provision, ACCOUNTS };
+module.exports = { assertTarget, assertDatabaseTarget, provision, ACCOUNTS };
