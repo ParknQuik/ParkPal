@@ -98,6 +98,12 @@ jest.mock('../../navigation/AuthStack', () => {
   };
 });
 
+jest.mock('../../screens/ChangeRequiredPasswordScreen', () => {
+  const React = require('react');
+  const { Text } = require('react-native');
+  return { ChangeRequiredPasswordScreen: () => <Text>Required password change</Text> };
+});
+
 const mockUseAppDispatch = useAppDispatch as jest.Mock;
 const mockUseAppSelector = useAppSelector as jest.Mock;
 
@@ -170,4 +176,18 @@ describe('AppNavigator auth transition', () => {
 
     expect(screen.getByText('MainStack')).toBeTruthy();
   });
+  it('gates a restored session and suppresses analytics until password change succeeds', async () => {
+    const { analyticsAPI } = require('../../services/api');
+    appState.auth = { isAuthenticated: true, checkingAuth: false, user: { id: 1, mustChangePassword: true } };
+    appState.analytics.optedIn = true;
+    const screen = await render(<AppNavigator />);
+    expect(screen.getByText('Required password change')).toBeTruthy();
+    expect(screen.queryByText('MainStack')).toBeNull();
+    expect(analyticsAPI.getZones).not.toHaveBeenCalled();
+    expect(AsyncStorage.getItem).not.toHaveBeenCalledWith('analytics_opt_in_prompted');
+    appState.auth.user = { ...appState.auth.user, mustChangePassword: false };
+    await screen.rerender(<AppNavigator />);
+    expect(screen.getByText('MainStack')).toBeTruthy();
+  });
+
 });

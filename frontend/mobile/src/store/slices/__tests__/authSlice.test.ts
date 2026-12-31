@@ -1,6 +1,7 @@
 import { configureStore } from '@reduxjs/toolkit';
 import authReducer, {
   login,
+  changeRequiredPassword,
   signup,
   logout,
   checkAuth,
@@ -33,6 +34,7 @@ jest.mock('../../../services/sessionStorage', () => ({
 jest.mock('../../../services/api', () => ({
   authAPI: {
     login: jest.fn(),
+    changePassword: jest.fn(),
     signup: jest.fn(),
     updateProfile: jest.fn(),
     getCurrentUser: jest.fn(),
@@ -135,6 +137,70 @@ describe('authSlice', () => {
       });
       await expect(store.dispatch(refreshCurrentProfile()).unwrap()).resolves.toBeNull();
       expect(store.getState().auth).toMatchObject({ isAuthenticated: false, user: null, token: null });
+    });
+  });
+
+  describe('required password change', () => {
+    const user = { id: '7', name: 'Bryan', email: 'bryan@example.com', mustChangePassword: true, canHost: true, totalBookings: 0, totalSpent: 0, activeSince: '2026-01-01' };
+    const passwords = { oldPassword: 'Temporary7', newPassword: 'Replacement8' };
+    beforeEach(() => {
+      store.dispatch(setUser(user));
+      store.dispatch(setToken('session'));
+      (authAPI.changePassword as jest.Mock).mockResolvedValue({ data: {} });
+      (sessionStorage.updateUser as jest.Mock).mockResolvedValue(true);
+    });
+
+    it('preserves required-change and hosting fields through login, restoration, and profile refresh', async () => {
+      (authAPI.login as jest.Mock).mockResolvedValue({ data: { user, token: 'session' } });
+      await store.dispatch(login({ email: user.email, password: passwords.oldPassword, remember: true })).unwrap();
+      expect(sessionStorage.save).toHaveBeenCalledWith('session', user, true);
+      (sessionStorage.getToken as jest.Mock).mockResolvedValueOnce('session');
+      (sessionStorage.getUser as jest.Mock).mockResolvedValueOnce(JSON.stringify(user));
+      await store.dispatch(checkAuth()).unwrap();
+      (authAPI.getCurrentUser as jest.Mock).mockResolvedValue({ data: { id: '7', name: 'Updated' } });
+      await store.dispatch(refreshCurrentProfile()).unwrap();
+      expect(store.getState().auth.user).toMatchObject({ mustChangePassword: true, canHost: true, name: 'Updated' });
+    });
+
+    it('persists the successful change before releasing the gate', async () => {
+      let finish!: (value: boolean) => void;
+      (sessionStorage.updateUser as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const pending = store.dispatch(changeRequiredPassword(passwords));
+      await Promise.resolve();
+      expect(store.getState().auth.user.mustChangePassword).toBe(true);
+      finish(true);
+      await pending.unwrap();
+      expect(authAPI.changePassword).toHaveBeenCalledWith(passwords.oldPassword, passwords.newPassword);
+      expect(sessionStorage.updateUser).toHaveBeenCalledWith({ ...user, mustChangePassword: false }, 'session', user);
+      expect(store.getState().auth.user).toMatchObject({ mustChangePassword: false, canHost: true });
+    });
+
+    it.each([
+      { response: { status: 401, data: { error: 'Current password is incorrect' } } },
+      { response: { status: 400, data: { error: 'Password was exposed in a breach' } } },
+      new Error('Network unavailable'),
+    ])('retains the session and gate on rejected requests', async failure => {
+      (authAPI.changePassword as jest.Mock).mockRejectedValueOnce(failure);
+      await expect(store.dispatch(changeRequiredPassword(passwords)).unwrap()).rejects.toBeTruthy();
+      expect(store.getState().auth.user.mustChangePassword).toBe(true);
+      expect(sessionStorage.updateUser).not.toHaveBeenCalled();
+    });
+
+    it('retains the gate if local persistence fails', async () => {
+      (sessionStorage.updateUser as jest.Mock).mockRejectedValueOnce(new Error('Storage unavailable'));
+      await expect(store.dispatch(changeRequiredPassword(passwords)).unwrap()).rejects.toBeTruthy();
+      expect(store.getState().auth.user.mustChangePassword).toBe(true);
+    });
+
+    it('discards completion after signing out', async () => {
+      let finish!: (value: unknown) => void;
+      (authAPI.changePassword as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const pending = store.dispatch(changeRequiredPassword(passwords));
+      await store.dispatch(logout()).unwrap();
+      finish({ data: {} });
+      await expect(pending.unwrap()).rejects.toBeTruthy();
+      expect(store.getState().auth.isAuthenticated).toBe(false);
+      expect(sessionStorage.updateUser).not.toHaveBeenCalled();
     });
   });
 
