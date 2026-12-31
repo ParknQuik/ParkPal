@@ -49,7 +49,7 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     if (error.response) {
-      if (error.response.status === 401 && error.config?.headers?.Authorization) {
+      if (error.response.status === 401 && error.config?.url !== '/auth/password' && error.config?.headers?.Authorization) {
         const sentAuthorization = error.config.headers.Authorization;
         const sentToken = typeof sentAuthorization === 'string' ? /^Bearer (.+)$/.exec(sentAuthorization)?.[1] : undefined;
         if (sentToken && await sessionStorage.clear(sentToken)) {
@@ -70,6 +70,8 @@ export const authAPI = {
     api.post('/auth/login', { email, password }),
   signup: (name: string, email: string, password: string) =>
     api.post('/auth/register', { name, email, password, role: 'driver' }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    api.put('/auth/password', { oldPassword, newPassword }),
   logout: () => api.post('/auth/logout'),
   getCurrentUser: () => api.get('/auth/me'),
   updateProfile: (data: { name: string; phone: string | null; profileImageUrl?: string | null }) =>

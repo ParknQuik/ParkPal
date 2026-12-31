@@ -11,6 +11,9 @@ export interface User {
   totalBookings: number;
   totalSpent: number;
   activeSince: string;
+  role?: string;
+  canHost?: boolean;
+  mustChangePassword?: boolean;
 }
 
 export interface BehaviorPolicySummary {

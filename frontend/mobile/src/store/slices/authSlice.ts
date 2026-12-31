@@ -118,11 +118,30 @@ export const refreshCurrentProfile = createAsyncThunk(
   }
 );
 
+// Persist before releasing the navigation gate; ignore completions from another session.
+export const changeRequiredPassword = createAsyncThunk(
+  'auth/changeRequiredPassword',
+  async (data: { oldPassword: string; newPassword: string }, { getState, rejectWithValue }) => {
+    const { user, token } = (getState() as { auth: AuthState }).auth;
+    if (!user || !token) return rejectWithValue('Please sign in again.');
+    try {
+      await authAPI.changePassword(data.oldPassword, data.newPassword);
+      const current = (getState() as { auth: AuthState }).auth;
+      if (current.token !== token || current.user !== user) throw new Error('Your session changed. Please sign in again.');
+      const updatedUser = { ...user, mustChangePassword: false };
+      if (!await sessionStorage.updateUser(updatedUser, token, user)) throw new Error('Your session changed. Please sign in again.');
+      return { user: updatedUser, token, previousUser: user };
+    } catch (error) {
+      return rejectWithValue(normalizeAuthError(error, 'Unable to change password. Please try again.'));
+    }
+  }
+);
+
 export const updateUserProfile = createAsyncThunk(
   'auth/updateProfile',
-  async (data: { name: string; phone: string | null; profileImageUrl?: string }) => {
+  async (data: { name: string; phone: string | null; profileImageUrl?: string }, { getState }) => {
     const response = await authAPI.updateProfile(data);
-    const updatedUser = response.data;
+    const updatedUser = { ...(getState() as { auth: AuthState }).auth.user, ...response.data };
 
     await sessionStorage.updateUser(updatedUser);
 
@@ -255,6 +274,10 @@ const authSlice = createSlice({
       if (payload && state.token === payload.token && original(state)?.user === payload.previousUser) {
         state.user = payload.user;
       }
+    });
+
+    builder.addCase(changeRequiredPassword.fulfilled, (state, { payload }) => {
+      if (state.token === payload.token && original(state)?.user === payload.previousUser) state.user = payload.user;
     });
 
     // Update Profile
