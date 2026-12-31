@@ -120,7 +120,7 @@ if (missingVars.length > 0) {
     console.error(`   - ${varName}`);
   });
   if (IS_EAS_BUILD) {
-    console.error('\nSync Maps keys for this build profile’s EAS environment. See docs/GOOGLE_MAPS_SETUP.md.\n');
+    console.error('\nSync Maps keys for this build profile’s EAS environment. See docs/development.md.\n');
   } else {
     console.error('\nFrom the repository root, run npm run maps:sync -- --target local --apply.\n');
   }

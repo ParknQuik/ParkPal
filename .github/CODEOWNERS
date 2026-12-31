@@ -54,7 +54,7 @@ README.md @documentation-team @bryanangeloyaneza
 /backend/services/auth.js @security-team @backend-team
 
 # API Documentation
-/docs/API.md @backend-team @documentation-team
+/docs/development.md @backend-team @documentation-team @bryanangeloyaneza
 /backend/swagger.js @backend-team
 
 # Tests

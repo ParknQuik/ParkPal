@@ -4,13 +4,8 @@
       "name": "product-docs",
       "type": "markdown",
       "include": [
-        "backend/API_VERSIONING_GUIDE.md",
-        "docs/PARKING_PRODUCT_TYPES.md",
-        "docs/PARKPAL_SYSTEM_ARCHITECTURE.md",
-        "docs/ENVIRONMENTS.md",
-        "docs/PAYMONGO.md",
-        "docs/GOOGLE_MAPS_SETUP.md",
-        "backend/docs/KNOWLEDGE_RETRIEVAL.md"
+        "README.md",
+        "docs/product.md"
       ]
     }
   ]

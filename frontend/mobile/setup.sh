@@ -162,7 +162,7 @@ create_env_file() {
         configure_env_interactive
     else
         print_info "You can configure .env.local later by editing it manually"
-        print_info "See ../../docs/GOOGLE_MAPS_SETUP.md for Maps setup"
+        print_info "See ../../docs/development.md for Maps setup"
     fi
 }
 
@@ -236,9 +236,7 @@ print_next_steps() {
     echo ""
 
     echo "${GREEN}📚 Documentation:${NC}"
-    echo "   • ${CYAN}QUICK_START.md${NC} - Quick onboarding guide"
-    echo "   • ${CYAN}../../docs/GOOGLE_MAPS_SETUP.md${NC} - API key setup instructions"
-    echo "   • ${CYAN}ENV_SETUP_README.md${NC} - Environment configuration reference"
+    echo "   • ${CYAN}../../docs/development.md${NC} - API key setup instructions"
     echo ""
 
     echo "${GREEN}🔧 Useful commands:${NC}"

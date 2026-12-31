@@ -223,7 +223,6 @@
         "frontend/mobile/src/screens/MyListingsScreen.tsx",
         "frontend/mobile/src/screens/MyBookingsScreen.tsx",
         "frontend/mobile/src/screens/MyVehiclesScreen.tsx",
-        "frontend/mobile/src/screens/PointsHistoryScreen.tsx",
         "frontend/mobile/src/screens/HomeDashboard.tsx",
         "frontend/mobile/src/__tests__/components/ListState.test.tsx",
         "frontend/mobile/src/__tests__/screens/MyListingsScreen.states.test.tsx",
@@ -267,7 +266,7 @@
       "priority": "high",
       "knowledgeStatus": "current",
       "sourcePaths": [
-        "docs/PARKPAL_SYSTEM_ARCHITECTURE.md",
+        "README.md",
         "frontend/mobile/src/screens/ExploreMap.tsx",
         "frontend/mobile/src/screens/HomeDashboard.tsx",
         "frontend/mobile/src/store/slices/marketplaceSlice.ts",
@@ -280,7 +279,8 @@
         "backend/tests/marketplace.test.js",
         "backend/tests/analytics.test.js",
         "frontend/mobile/src/__tests__/screens/ExploreMap.test.tsx",
-        "backend/tests/parkingCandidates.routes.test.js"
+        "backend/tests/parkingCandidates.routes.test.js",
+        "docs/product.md"
       ],
       "routeKeywords": [
         "Explore driver parking choices",
@@ -313,7 +313,7 @@
     },
     {
       "id": "google-parking-candidate-scan",
-      "title": "Google parking candidate discovery, admin review, and scan scheduler",
+      "title": "Google parking candidate discovery and admin review",
       "subsystem": "backend",
       "priority": "high",
       "knowledgeStatus": "current",
@@ -324,13 +324,11 @@
         "backend/controllers/marketplaceController.js",
         "backend/routes/marketplace.js",
         "backend/services/parkingCandidateScanService.js",
-        "backend/services/parkingCandidateScanScheduler.js",
         "backend/prisma/schema.prisma",
         "backend/prisma/migrations/20260524000000_add_parking_candidates/migration.sql",
         "backend/tests/parkingCandidates.routes.test.js",
         "backend/tests/parkingCandidates.unit.test.js",
-        "backend/tests/parkingCandidateScheduler.test.js",
-        "docs/future-phases/SERVICE_1_ANALYTICS.md"
+        "docs/development.md"
       ],
       "routeKeywords": [
         "Google parking candidate",
@@ -353,11 +351,11 @@
         "ParkingCandidate and ParkingCandidateScanRun Prisma models"
       ],
       "validationCommands": [
-        "cd backend && npm test -- parkingCandidates.routes.test.js parkingCandidates.unit.test.js parkingCandidateScheduler.test.js",
+        "cd backend && npm test -- parkingCandidates.routes.test.js parkingCandidates.unit.test.js",
         "rtk npm run knowledge:query -- \"Google parking candidate scan scheduler admin routes\" --json"
       ],
       "knownFailurePatterns": [
-        "Scheduled Google parking scans should stay disabled unless the user explicitly broadens quota and operations scope.",
+        "No candidate scan scheduler module exists in this checkout; verify current quota and operations scope before introducing one.",
         "Candidate preview pins are non-bookable and must not imply pricing, occupancy, or ParkPal availability.",
         "Admin scan routes must stay under the /admin prefix and validate scan input before controller logic."
       ]
@@ -520,15 +518,12 @@
       "sourcePaths": [
         "backend/prisma/seed.js",
         "backend/prisma/schema.prisma",
-        "backend/test/setup.js",
-        "backend/test/helpers.js",
         "backend/tests/setup.js",
         "backend/tests/testConfig.js",
         "backend/tests/auth.test.js",
         "backend/tests/password-reset.test.js",
         "backend/tests/googleAuth.test.js",
-        "backend/tests/README.md",
-        "backend/PRISMA_STUDIO_GUIDE.md"
+        "docs/development.md"
       ],
       "routeKeywords": [
         "Invalid credentials",
@@ -566,11 +561,8 @@
       "sourcePaths": [
         "AGENTS.md",
         "package.json",
-        ".agents/knowledge/README.md",
-        ".agents/knowledge/schema.md",
         ".agents/knowledge/sources.json",
         ".agents/knowledge/source-map.json",
-        "docs/agent-knowledge/SESSION_LEARNINGS.md",
         "scripts/knowledge/add-learning.js",
         "scripts/knowledge/build-compact-mirrors.js",
         "scripts/knowledge/build-index.js",
@@ -581,7 +573,10 @@
         "scripts/knowledge/measure-savings.js",
         "scripts/knowledge/regression.js",
         "scripts/lib/modelRouter.js",
-        "backend/services/modelRouter.js"
+        "backend/services/modelRouter.js",
+        "docs/knowledge.md",
+        ".agents/knowledge/routes.json",
+        "scripts/knowledge/graph-docs.py"
       ],
       "routeKeywords": [
         "startup token",
@@ -598,7 +593,7 @@
         "missing expected source file",
         "broad docs returned",
         "source-map routing",
-        "session learnings",
+        "the development handbook",
         "end-of-task knowledge review",
         "propose lesson for approval",
         "knowledge capture approval",
@@ -633,9 +628,9 @@
         "Model routing metadata is advisory only and must not widen startup context or auto-load extra docs.",
         "Runtime rebuilds should refresh the SQLite DB without rewriting tracked compact JSONL mirrors.",
         "Tracked compact mirror freshness is guarded by knowledge:compact -- --check, not normal startup rebuilds.",
-        "A retrieval miss should be fixed in source-map routing, session learnings, compact mirrors, or status overrides before adding broader docs.",
-        "At task completion, propose only verified reusable lessons for review; never append to session learnings before user approval.",
-        "Store durable lessons in session learnings, stable routes and validation guidance in the source map, and update compact mirrors only for routing needs.",
+        "A retrieval miss should be fixed in source-map routing, the development handbook, compact mirrors, or status overrides before adding broader docs.",
+        "At task completion, propose only verified reusable lessons for review; never append to the development handbook before user approval.",
+        "Store approved durable lessons in the relevant canonical section, stable routes and validation guidance in the source map, and update compact mirrors only for routing needs.",
         "Regression specs for misses should include expected paths, expected references, and rejected first paths or references when broad docs must not outrank source routes.",
         "Vector search should wait for repeated regression-backed lexical misses or a new cross-repo/user-facing search requirement."
       ]
@@ -647,7 +642,7 @@
       "priority": "medium",
       "knowledgeStatus": "current",
       "sourcePaths": [
-        "frontend/web/WEB_DASHBOARD_GUIDE.md",
+        "docs/development.md",
         "frontend/web/src/screens/AdminDashboard.jsx",
         "frontend/web/src/screens/HostDashboard.jsx",
         "frontend/web/src/components/NavBar.tsx",
@@ -694,11 +689,10 @@
         ".github/workflows/deploy-backend.yml",
         ".github/workflows/deploy-web.yml",
         "backend/cloudbuild.yaml",
-        "docs/DEPLOYMENT.md",
-        "docs/ENVIRONMENTS.md",
-        "docs/GCP_SECRET_MANAGER.md",
-        "frontend/web/DEPLOYMENT_SETUP.md",
-        "STATUS_REPORT.md"
+        "docs/operations.md",
+        ".github/workflows/release-candidate.yml",
+        ".github/scripts/release-candidate.sh",
+        "docs/current-state.md"
       ],
       "routeKeywords": [
         "Cloud Run",
@@ -720,13 +714,51 @@
         "Cloud Run health check"
       ],
       "validationCommands": [
-        "rtk git diff --check .github/workflows/deploy-backend.yml .github/workflows/deploy-web.yml docs/DEPLOYMENT.md docs/ENVIRONMENTS.md",
+        "rtk git diff --check .github/workflows/deploy-backend.yml .github/workflows/deploy-web.yml docs/operations.md",
         "rtk npm run knowledge:query -- \"Cloud Run deployment\" --json"
       ],
       "knownFailurePatterns": [
         "Historical Cloud Run notes are beta/deployment gates, not current local-development priorities.",
         "Local development should use .env while deployed services use configured Cloud Run environment and Secret Manager values.",
         "Backend Cloud Run health has required re-verification before beta or production sign-off."
+      ]
+    },
+    {
+      "id": "lean-handbook-and-document-graph",
+      "title": "Canonical handbook, restored skills and document graph maintenance",
+      "subsystem": "agent-workflow",
+      "priority": "high",
+      "knowledgeStatus": "current",
+      "sourcePaths": [
+        "docs/knowledge.md",
+        "docs/product.md",
+        "docs/current-state.md",
+        ".agents/knowledge/routes.json",
+        "scripts/knowledge/build-compact-mirrors.js",
+        "scripts/knowledge/context.js",
+        "scripts/knowledge/graph-docs.py",
+        "scripts/knowledge/docs-check.js"
+      ],
+      "routeKeywords": [
+        "graphify Markdown section coverage",
+        "handbook skills restore",
+        "canonical knowledge docs",
+        "approved learning capture"
+      ],
+      "relatedApis": [
+        "graph:docs",
+        "graph:docs:check",
+        "knowledge:docs-check",
+        "knowledge:add-learning"
+      ],
+      "validationCommands": [
+        "rtk npm run knowledge:validate",
+        "rtk npm run knowledge:regression",
+        "rtk npm run graph:docs:check"
+      ],
+      "knownFailurePatterns": [
+        "An AST-only refresh does not prove document section coverage.",
+        "Stale document hashes require graph:docs; read the canonical heading during fallback."
       ]
     }
   ]

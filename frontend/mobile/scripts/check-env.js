@@ -312,7 +312,7 @@ function main() {
       console.log('   Ensure .env and .env.local are added to .gitignore');
     }
 
-    console.log('\n📖 For detailed setup instructions, see ../../docs/GOOGLE_MAPS_SETUP.md.\n');
+    console.log('\n📖 For detailed setup instructions, see ../../docs/development.md.\n');
     process.exit(1);
   }
 }

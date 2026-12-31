@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { execFileSync, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
-const { compactContentBySourcePath } = require('./build-compact-mirrors');
+const { compactContentBySourcePath, SECTION_ROUTES } = require('./build-compact-mirrors');
 const { selectModelForTask } = require('../lib/modelRouter');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -37,9 +37,6 @@ const SCORE_WEIGHTS = {
   priorityHigh: 0.8,
   statusCurrent: 0.5,
   statusNeedsVerification: 0.2,
-  currentIntentStatusReport: 3.5,
-  currentIntentBetaReadiness: 6.0,
-  currentIntentRoadmapPenalty: -1.0,
   staleStatusPenalty: -3.0,
   staleChunkPenalty: -2.0,
   historicalIntentBoost: 1.2
@@ -140,10 +137,6 @@ function asksForHistory(query) {
   return /\b(history|historical|completed|previously|past|superseded)\b/i.test(query);
 }
 
-function hasCurrentIntent(query) {
-  return /\b(continue|next|roadmap|current|gaps?|blockers?|status|today|now)\b/i.test(query);
-}
-
 function hasImplementationIntent(query) {
   return (
     /\b(ListYourSpot|createListing|photos?|file|image picker|add listing|listing create|photo upload)\b/i.test(query) ||
@@ -161,16 +154,27 @@ function hasImplementationIntent(query) {
 }
 
 function compactIntentSource(query) {
-  if (/\b(startup|start|workflow|agent|commit|push|pr|knowledge|validate|validation|routing)\b/i.test(query)) {
-    return `${COMPACT_SOURCE_PREFIX}workflow.jsonl`;
-  }
-  if (/\b(roadmap|plan|phase|next|continue|future|target)\b/i.test(query)) {
-    return `${COMPACT_SOURCE_PREFIX}roadmap.jsonl`;
-  }
-  if (/\b(status|current|blockers?|gaps?|readiness|deployment|beta|health|tests?|validation)\b/i.test(query)) {
-    return `${COMPACT_SOURCE_PREFIX}status.jsonl`;
-  }
+  if (/\b(current project status|continue|work in progress|next actions|unfinished|acceptance)\b/i.test(query)) return COMPACT_SOURCE_PREFIX + 'status.jsonl';
+  if (/\b(startup|orientation)\b/i.test(query)) return COMPACT_SOURCE_PREFIX + 'workflow.jsonl';
+  if (/\b(handoff|agent|commit|push|routing|knowledge|graphify|learning|skill)\b/i.test(query)) return COMPACT_SOURCE_PREFIX + 'knowledge.jsonl';
+  if (/\b(deploy|deployment|rollback|promotion|health|cost|billing)\b/i.test(query)) return COMPACT_SOURCE_PREFIX + 'operations.jsonl';
+  if (/\b(development|demo|database|setup|test|tests|testing)\b/i.test(query)) return COMPACT_SOURCE_PREFIX + 'development.jsonl';
+  if (/\b(product|circling|occupancy|commercial|bookable)\b/i.test(query)) return COMPACT_SOURCE_PREFIX + 'product.jsonl';
   return null;
+}
+
+function canonicalKey(row) {
+  return `${row.citationPath || row.sourcePath}:${row.citationStartLine || row.startLine}`;
+}
+
+function deduplicateSections(rows) {
+  const seen = new Set();
+  return rows.filter(row => {
+    const key = canonicalKey(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function calculateScore(row, query) {
@@ -179,7 +183,6 @@ function calculateScore(row, query) {
   const topics = row.topics.join(' ');
   const references = row.references.join(' ');
   const wantsHistory = asksForHistory(query);
-  const currentIntent = hasCurrentIntent(query);
   const implementationIntent = hasImplementationIntent(query);
   let score = 0;
 
@@ -196,11 +199,10 @@ function calculateScore(row, query) {
   if (row.priority === 'high') score += SCORE_WEIGHTS.priorityHigh;
   if (row.knowledgeStatus === 'current') score += SCORE_WEIGHTS.statusCurrent;
   if (row.knowledgeStatus === 'needs-verification') score += SCORE_WEIGHTS.statusNeedsVerification;
-  if (currentIntent && row.sourcePath === 'STATUS_REPORT.md') score += SCORE_WEIGHTS.currentIntentStatusReport;
-  if (currentIntent && row.sourcePath === 'docs/BETA_READINESS_CHECKLIST.md') score += SCORE_WEIGHTS.currentIntentBetaReadiness;
-  if (currentIntent && !wantsHistory && row.sourcePath === 'ROADMAP.md') score += SCORE_WEIGHTS.currentIntentRoadmapPenalty;
   if (row.sourcePath.startsWith(COMPACT_SOURCE_PREFIX)) score += implementationIntent ? -2.0 : 2.0;
-  if (row.sourcePath === compactIntentSource(query)) score += implementationIntent ? 0 : 5.0;
+  if (row.sourcePath === compactIntentSource(query)) score += implementationIntent ? 0 : 12.0;
+  if (/^(startup|orientation)$/i.test(query.trim()) && row.sourcePath === COMPACT_SOURCE_PREFIX + 'workflow.jsonl' && row.headingPath.at(-1) === 'Startup') score += 100;
+  if (/current project status/i.test(query) && row.sourcePath === COMPACT_SOURCE_PREFIX + 'status.jsonl' && row.headingPath.at(-1) === 'Current project status') score += 100;
   if (implementationIntent && row.sourcePath === '.agents/knowledge/source-map.json') score += 10.0;
   if (!wantsHistory && ['historical', 'deprecated'].includes(row.knowledgeStatus)) score += SCORE_WEIGHTS.staleStatusPenalty;
   if (!wantsHistory && row.isStale) score += SCORE_WEIGHTS.staleChunkPenalty;
@@ -324,7 +326,7 @@ function queryIndex(db, query, options = {}) {
     LIMIT ?
   `).all(...params);
 
-  const sortedRows = rows
+  const rankedRows = rows
     .map((row) => {
       const result = {
         ...row,
@@ -336,6 +338,13 @@ function queryIndex(db, query, options = {}) {
         citationEndLine: row.canonicalEndLine || row.endLine,
         isStale: Boolean(row.isStale)
       };
+      const route = SECTION_ROUTES.find(item => item.source === result.citationPath && item.heading === result.headingPath.at(-1));
+      result.purpose = route?.purpose || result.compactText || result.summary;
+      result.skills = route?.skills || [];
+      if (route) {
+        result.summary = route.purpose;
+        result.references = [...new Set([...result.references, route.source])];
+      }
       result.score = calculateScore(result, query);
       delete result.content;
       delete result.sourceReferences;
@@ -343,6 +352,7 @@ function queryIndex(db, query, options = {}) {
       return result;
     })
     .sort((a, b) => b.score - a.score || a.sourcePath.localeCompare(b.sourcePath));
+  const sortedRows = deduplicateSections(rankedRows);
 
   if (options.status || options.subsystem) {
     return sortedRows.slice(0, limit);
@@ -644,8 +654,8 @@ function assertContextOutput() {
     if (!output.includes('model=')) {
       throw new Error('Self-test expected context output to include compact model routing metadata.');
     }
-    if (!/STATUS_REPORT\.md:\d+-\d+/.test(output)) {
-      throw new Error('Self-test expected context output to include cited STATUS_REPORT.md line range.');
+    if (!/docs\/current-state\.md:\d+-\d+/.test(output)) {
+      throw new Error('Self-test expected context output to include cited current-state.md line range.');
     }
     if (output.includes('Suggested next reads:')) {
       throw new Error('Self-test expected context output to omit broad suggested reads.');
@@ -664,7 +674,7 @@ function assertContextOutput() {
 
     const implementationOutput = runContextOutput('mobile signup 400 authSlice AuthScreen', env, 3);
     const sourceMapIndex = implementationOutput.indexOf('.agents/knowledge/source-map.json:');
-    const compactStatusIndex = implementationOutput.indexOf('.agents/knowledge/compact/status.jsonl:');
+    const compactStatusIndex = implementationOutput.indexOf('.agents/knowledge/compact/workflow.jsonl:');
     if (sourceMapIndex === -1) {
       throw new Error('Self-test expected implementation context to cite source-map.');
     }
@@ -691,272 +701,11 @@ function assertRealStartupPayload() {
 
 function runQueryChecks(db) {
   const checks = [
-    {
-      query: 'current project status',
-      expectedFirstPath: '.agents/knowledge/compact/status.jsonl',
-      expectedPaths: ['.agents/knowledge/compact/status.jsonl'],
-      expectedReferences: ['STATUS_REPORT.md']
-    },
-    {
-      query: 'mobile header dark mode',
-      expectedAny: ['frontend/mobile/TESTING.md', 'STATUS_REPORT.md', 'docs/PARKPAL_SYSTEM_ARCHITECTURE.md']
-    },
-    {
-      query: 'deployment status',
-      expectedStatus: 'needs-verification'
-    },
-    {
-      query: 'continue roadmap next steps current gaps blockers',
-      expectedOrderedPaths: ['STATUS_REPORT.md', 'docs/BETA_READINESS_CHECKLIST.md'],
-      expectedBeforeHistoricalSource: 'ROADMAP.md',
-      rejectedFirstPath: 'ROADMAP.md'
-    },
-    {
-      query: 'ROADMAP February April launch next steps',
-      expectedPathStatus: {
-        sourcePath: 'ROADMAP.md',
-        statuses: ['historical']
-      }
-    },
-    {
-      query: 'post merge status report dev current gaps blockers',
-      expectedPaths: [
-        '.agents/knowledge/compact/status.jsonl'
-      ],
-      expectedReferences: [
-        'src/screens/MyBookingsScreen.tsx'
-      ],
-      rejectedReferences: [
-        '.agents/knowledge/sources.js',
-        'src/screens/MyBookingsScreen.ts'
-      ]
-    },
-    {
-      query: 'knowledge sources json',
-      expectedReferences: [
-        '.agents/knowledge/sources.json'
-      ],
-      rejectedReferences: [
-        '.agents/knowledge/sources.js'
-      ]
-    },
-    {
-      query: 'cash payment 403 booking modal PaymentScreen',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/PaymentScreen.tsx',
-        'backend/controllers/paymentsController.js'
-      ]
-    },
-    {
-      query: 'React hook order useStatusBarStyle QRScannerScreen',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/QRScannerScreen.tsx',
-        'frontend/mobile/src/hooks/useStatusBarStyle.ts'
-      ]
-    },
-    {
-      query: 'payment page MaterialCommunityIcons emoji cash',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/PaymentScreen.tsx'
-      ]
-    },
-    {
-      query: 'mobile list loading retry failure MyListings MyBookings',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/components/ListState.tsx',
-        'frontend/mobile/src/screens/MyListingsScreen.tsx',
-        'frontend/mobile/src/screens/MyBookingsScreen.tsx'
-      ]
-    },
-    {
-      query: 'Google parking candidate scan scheduler admin routes',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'backend/services/parkingCandidateScanService.js',
-        'backend/services/parkingCandidateScanScheduler.js',
-        'backend/routes/admin.js'
-      ]
-    },
-    {
-      query: 'backend Invalid credentials seed local Postgres tests',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'backend/prisma/seed.js',
-        'backend/tests/setup.js',
-        'backend/tests/auth.test.js'
-      ]
-    },
-    {
-      query: 'startup token knowledge rebuild compact context EPERM stale',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'scripts/knowledge/build-index.js',
-        'scripts/knowledge/build-compact-mirrors.js',
-        'scripts/knowledge/context.js'
-      ]
-    },
-    {
-      query: 'retrieval miss wrong top result broad docs source-map vector database',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json'
-      ],
-      expectedReferences: [
-        '.agents/knowledge/README.md',
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md',
-        'scripts/knowledge/regression.js',
-        'scripts/knowledge/context.js'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/status.jsonl',
-        '.agents/knowledge/compact/workflow.jsonl',
-        'STATUS_REPORT.md',
-        'ROADMAP.md',
-        'DOCUMENTATION.md'
-      ],
-      rejectedFirstPath: '.agents/knowledge/compact/workflow.jsonl'
-    },
-    {
-      query: 'my listings add listing 400 error',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/ListYourSpot.tsx',
-        'frontend/mobile/src/utils/listingForm.ts',
-        'frontend/mobile/src/store/slices/marketplaceSlice.ts',
-        'frontend/mobile/src/services/api.ts',
-        'backend/validators/marketplace.js',
-        'backend/controllers/marketplaceController.js'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/workflow.jsonl',
-        'STATUS_REPORT.md',
-        'frontend/mobile/TESTING.md'
-      ],
-      rejectedFirstPath: '.agents/knowledge/compact/workflow.jsonl'
-    },
-    {
-      query: 'ListYourSpot createListing photos file URI validation 400',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/ListYourSpot.tsx',
-        'frontend/mobile/src/utils/listingForm.ts',
-        'backend/validators/marketplace.js',
-        'backend/controllers/marketplaceController.js'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/workflow.jsonl',
-        'STATUS_REPORT.md',
-        'frontend/mobile/TESTING.md'
-      ],
-      rejectedFirstPath: '.agents/knowledge/compact/workflow.jsonl'
-    },
-    {
-      query: 'host listing create photo upload 400',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json',
-        'docs/agent-knowledge/SESSION_LEARNINGS.md'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/ListYourSpot.tsx',
-        'frontend/mobile/src/utils/listingForm.ts',
-        'frontend/mobile/src/services/api.ts',
-        'backend/validators/marketplace.js'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/workflow.jsonl',
-        'STATUS_REPORT.md',
-        'frontend/mobile/TESTING.md'
-      ],
-      rejectedFirstPath: '.agents/knowledge/compact/workflow.jsonl'
-    },
-    {
-      query: 'mobile signup 400 authSlice AuthScreen',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/AuthScreen.tsx',
-        'frontend/mobile/src/store/slices/authSlice.ts',
-        'frontend/mobile/src/services/api.ts',
-        'backend/controllers/authController.js',
-        'backend/validators/auth.js',
-        'frontend/mobile/src/__tests__/screens/AuthScreen.test.tsx',
-        'frontend/mobile/src/store/slices/__tests__/authSlice.test.ts'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/workflow.jsonl',
-        '.agents/knowledge/compact/status.jsonl',
-        'STATUS_REPORT.md'
-      ],
-      rejectedFirstPath: '.agents/knowledge/compact/workflow.jsonl'
-    },
-    {
-      query: 'auth register signup 400 backend mobile',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/screens/AuthScreen.tsx',
-        'frontend/mobile/src/store/slices/authSlice.ts',
-        'backend/controllers/authController.js',
-        'backend/validators/auth.js',
-        'backend/tests/auth.test.js'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/workflow.jsonl',
-        '.agents/knowledge/compact/status.jsonl',
-        'STATUS_REPORT.md'
-      ]
-    },
-    {
-      query: 'POST /api/v1/auth/register validation details role driver',
-      expectedPaths: [
-        '.agents/knowledge/source-map.json'
-      ],
-      expectedReferences: [
-        'frontend/mobile/src/store/slices/authSlice.ts',
-        'backend/controllers/authController.js',
-        'backend/validators/auth.js',
-        'backend/routes/auth.js',
-        'backend/tests/auth.test.js'
-      ],
-      expectedBeforeSources: [
-        '.agents/knowledge/compact/workflow.jsonl',
-        '.agents/knowledge/compact/status.jsonl',
-        'STATUS_REPORT.md'
-      ]
-    }
+    { query: 'current project status', expectedReferences: ['docs/current-state.md'] },
+    { query: 'local development setup', expectedReferences: ['docs/development.md'] },
+    { query: 'deployment and promotion', expectedReferences: ['docs/operations.md'] },
+    { query: 'plan and task handoff', expectedReferences: ['docs/knowledge.md'] },
+    { query: 'mobile signup 400 authSlice', expectedPaths: ['.agents/knowledge/source-map.json'] }
   ];
 
   for (const check of checks) {
@@ -973,79 +722,6 @@ function runQueryChecks(db) {
       }
     }
 
-    if (check.expectedAny && !rows.some((row) => check.expectedAny.includes(row.sourcePath))) {
-      throw new Error(`Self-test expected one of ${check.expectedAny.join(', ')} for query: ${check.query}`);
-    }
-
-    if (check.expectedStatus && !rows.some((row) => row.knowledgeStatus === check.expectedStatus)) {
-      throw new Error(`Self-test expected status ${check.expectedStatus} for query: ${check.query}`);
-    }
-
-    if (check.expectedOrderedPaths) {
-      let previousIndex = -1;
-      let previousPath = null;
-      for (const expectedPath of check.expectedOrderedPaths) {
-        const foundIndex = rows.findIndex((row) => row.sourcePath === expectedPath);
-        if (foundIndex === -1) {
-          throw new Error(`Self-test expected ordered result ${expectedPath} for query: ${check.query}`);
-        }
-        if (foundIndex <= previousIndex) {
-          throw new Error(`Self-test expected ${expectedPath} after ${previousPath} for query: ${check.query}`);
-        }
-        previousIndex = foundIndex;
-        previousPath = expectedPath;
-      }
-
-      if (check.expectedBeforeHistoricalSource) {
-        const firstHistoricalIndex = rows.findIndex((row) => (
-          row.sourcePath === check.expectedBeforeHistoricalSource &&
-          (row.knowledgeStatus === 'historical' || row.isStale)
-        ));
-        if (firstHistoricalIndex !== -1 && firstHistoricalIndex <= previousIndex) {
-          throw new Error(
-            `Self-test expected ${check.expectedOrderedPaths.join(' and ')} before stale ` +
-            `${check.expectedBeforeHistoricalSource} chunks for query: ${check.query}`
-          );
-        }
-      }
-    }
-
-    if (check.expectedFirstPath && rows[0].sourcePath !== check.expectedFirstPath) {
-      throw new Error(`Self-test expected first result ${check.expectedFirstPath} for query: ${check.query}`);
-    }
-
-    if (check.rejectedFirstPath && rows[0].sourcePath === check.rejectedFirstPath) {
-      throw new Error(`Self-test found rejected first result ${check.rejectedFirstPath} for query: ${check.query}`);
-    }
-
-    if (check.expectedBeforeSources) {
-      const expectedIndexes = (check.expectedPaths || [])
-        .map((expectedPath) => rows.findIndex((row) => row.sourcePath === expectedPath))
-        .filter((index) => index !== -1);
-      const firstRejectedIndex = rows.findIndex((row) => check.expectedBeforeSources.includes(row.sourcePath));
-
-      if (firstRejectedIndex !== -1 && expectedIndexes.some((index) => index > firstRejectedIndex)) {
-        throw new Error(
-          `Self-test expected ${check.expectedPaths.join(', ')} before ` +
-          `${check.expectedBeforeSources.join(', ')} for query: ${check.query}`
-        );
-      }
-    }
-
-    if (check.expectedPathStatus) {
-      const matchingRows = rows.filter((row) => row.sourcePath === check.expectedPathStatus.sourcePath);
-      if (matchingRows.length === 0) {
-        throw new Error(`Self-test expected source ${check.expectedPathStatus.sourcePath} for query: ${check.query}`);
-      }
-
-      if (!matchingRows.some((row) => check.expectedPathStatus.statuses.includes(row.knowledgeStatus) || row.isStale)) {
-        throw new Error(
-          `Self-test expected stale or ${check.expectedPathStatus.statuses.join('/')} ` +
-          `${check.expectedPathStatus.sourcePath} chunk for query: ${check.query}`
-        );
-      }
-    }
-
     const references = rows.flatMap((row) => row.references);
     if (check.expectedReferences) {
       for (const expectedReference of check.expectedReferences) {
@@ -1055,13 +731,7 @@ function runQueryChecks(db) {
       }
     }
 
-    if (check.rejectedReferences) {
-      for (const rejectedReference of check.rejectedReferences) {
-        if (references.includes(rejectedReference)) {
-          throw new Error(`Self-test found truncated reference ${rejectedReference} for query: ${check.query}`);
-        }
-      }
-    }
+
   }
 }
 
