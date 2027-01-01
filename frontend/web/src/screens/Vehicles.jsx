@@ -1,18 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Container,
-  Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, TextField, Typography,
+  Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, Typography,
 } from '@mui/material';
 import { Add, DeleteOutline, EditOutlined, Star, StarBorder } from '@mui/icons-material';
 import api from '../api';
+import VehicleWizard from './VehicleWizard';
 
-const emptyVehicle = { make: '', model: '', year: String(new Date().getFullYear()), color: '', licensePlate: '' };
+const emptyVehicle = { make: '', model: '', year: '', color: '', licensePlate: '', isDefault: false };
 const label = (vehicle) => `${vehicle.year || ''} ${vehicle.make} ${vehicle.model}`.trim();
 
 export default function Vehicles() {
   const [vehicles, setVehicles] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState(null);
   const [removing, setRemoving] = useState(null);
@@ -32,22 +32,16 @@ export default function Vehicles() {
 
   useEffect(() => { loadVehicles(); }, []);
 
-  const saveVehicle = async (event) => {
-    event.preventDefault();
-    if (!dialog) return;
-    setSaving(true);
-    setError('');
-    const payload = { ...dialog.values, year: Number(dialog.values.year), licensePlate: dialog.values.licensePlate.trim().toUpperCase() };
-    try {
-      if (dialog.id) await api.put(`/vehicles/${dialog.id}`, payload);
-      else await api.post('/vehicles', payload);
-      setDialog(null);
-      await loadVehicles();
-    } catch (err) {
-      setError(err.response?.data?.error || 'Could not save this vehicle.');
-    } finally {
-      setSaving(false);
+  const saveVehicle = async (values) => {
+    const payload = { ...values, year: Number(values.year) };
+    if (dialog.id) {
+      if (values.licensePlate === dialog.values.licensePlate) delete payload.licensePlate;
+      if (values.year === dialog.values.year) delete payload.year;
+      await api.put(`/vehicles/${dialog.id}`, payload);
     }
+    else await api.post('/vehicles', payload);
+    setDialog(null);
+    await loadVehicles();
   };
 
   const setDefault = async (vehicle) => {
@@ -83,7 +77,6 @@ export default function Vehicles() {
       <Card variant="outlined"><CardContent sx={{ p: 4, textAlign: 'center' }}>
         <Typography variant="h6">Add a vehicle before you reserve</Typography>
         <Typography color="text.secondary" sx={{ my: 1 }}>Hosts use your vehicle details to recognize the booked car at the space.</Typography>
-        <Button onClick={() => setDialog({ values: emptyVehicle })} startIcon={<Add />}>Add your first vehicle</Button>
       </CardContent></Card>
     ) : <Stack spacing={1.5}>
       {vehicles.map((vehicle) => <Card key={vehicle.id} variant="outlined"><CardContent sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
@@ -95,7 +88,7 @@ export default function Vehicles() {
           <Typography color="text.secondary">{vehicle.color || 'Color not set'} · {vehicle.licensePlate}</Typography>
         </Box>
         {!vehicle.isDefault && <IconButton aria-label={`Set ${label(vehicle)} as default`} onClick={() => setDefault(vehicle)}><StarBorder /></IconButton>}
-        <IconButton aria-label={`Edit ${label(vehicle)}`} onClick={() => setDialog({ id: vehicle.id, values: { make: vehicle.make, model: vehicle.model, year: String(vehicle.year || ''), color: vehicle.color || '', licensePlate: vehicle.licensePlate } })}><EditOutlined /></IconButton>
+        <IconButton aria-label={`Edit ${label(vehicle)}`} onClick={() => setDialog({ id: vehicle.id, values: { make: vehicle.make, model: vehicle.model, year: String(vehicle.year || ''), color: vehicle.color || '', licensePlate: vehicle.licensePlate, isDefault: Boolean(vehicle.isDefault) } })}><EditOutlined /></IconButton>
         <IconButton aria-label={`Remove ${label(vehicle)}`} color="error" onClick={() => setRemoving(vehicle)}><DeleteOutline /></IconButton>
       </CardContent></Card>)}
     </Stack>}
@@ -104,19 +97,7 @@ export default function Vehicles() {
       <DialogContent><Typography>Remove {removing && label(removing)} from future bookings? Existing bookings keep their vehicle details.</Typography></DialogContent>
       <DialogActions><Button onClick={() => setRemoving(null)}>Cancel</Button><Button color="error" onClick={() => deleteVehicle(removing)}>Remove</Button></DialogActions>
     </Dialog>
-    <Dialog open={Boolean(dialog)} onClose={() => !saving && setDialog(null)} fullWidth maxWidth="sm">
-      <Box component="form" onSubmit={saveVehicle}>
-        <DialogTitle>{dialog?.id ? 'Edit vehicle' : 'Add a vehicle'}</DialogTitle>
-        <DialogContent sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, pt: '12px !important' }}>
-          {[
-            ['make', 'Make'], ['model', 'Model'], ['year', 'Year'], ['color', 'Color'], ['licensePlate', 'License plate'],
-          ].map(([key, title]) => <TextField key={key} required label={title} value={dialog?.values[key] || ''} inputProps={key === 'year' ? { inputMode: 'numeric', maxLength: 4 } : key === 'licensePlate' ? { maxLength: 10 } : {}} onChange={(event) => setDialog((current) => ({ ...current, values: { ...current.values, [key]: event.target.value } }))} />)}
-        </DialogContent>
-        <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setDialog(null)} disabled={saving}>Cancel</Button>
-          <Button type="submit" variant="contained" disabled={saving}>{saving ? 'Saving…' : 'Save vehicle'}</Button>
-        </DialogActions>
-      </Box>
-    </Dialog>
+    {dialog && <VehicleWizard key={dialog.id || 'new'} vehicle={dialog.values} editing={Boolean(dialog.id)} onCancel={() => setDialog(null)} onSave={saveVehicle} />}
+
   </Container>;
 }

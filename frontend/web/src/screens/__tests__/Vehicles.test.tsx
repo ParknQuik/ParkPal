@@ -1,0 +1,50 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import Vehicles from '../Vehicles';
+import api from '../../api';
+vi.mock('../../api');
+const oldVehicle = { id: 7, year: 1970, make: 'Saab', model: '900', color: 'Teal', licensePlate: 'OLD PLATE', isDefault: true };
+const choose = (label: string, option: string) => {
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: new RegExp(label, 'i') }));
+  fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
+};
+describe('vehicle wizard', () => {
+  beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.get).mockResolvedValue({ data: [] } as never); });
+  it('adds a vehicle, preserves steps, formats the plate and refreshes', async () => {
+    vi.mocked(api.post).mockResolvedValue({} as never);
+    render(<Vehicles />);
+    await screen.findByText('Add a vehicle before you reserve');
+    fireEvent.click(screen.getByRole('button', { name: 'Add vehicle' }));
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    choose('Year', String(new Date().getFullYear())); choose('Make', 'Toyota'); choose('Model', 'Vios');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' })); choose('Color', 'Silver');
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('combobox', { name: /Model/i })).toHaveTextContent('Vios');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('combobox', { name: /Color/i })).toHaveTextContent('Silver');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.change(screen.getByLabelText(/License plate/i), { target: { value: 'abc1234' } });
+    expect(screen.getByLabelText(/License plate/i)).toHaveValue('ABC-1234');
+    fireEvent.click(screen.getByRole('checkbox', { name: /default vehicle/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save vehicle' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/vehicles', expect.objectContaining({ make: 'Toyota', model: 'Vios', color: 'Silver', licensePlate: 'ABC-1234', isDefault: true })));
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  });
+  it('keeps legacy values and displays save errors inside the dialog', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: [oldVehicle] } as never);
+    vi.mocked(api.put).mockRejectedValueOnce({ response: { data: { error: 'Plate already used' } } }).mockResolvedValueOnce({} as never);
+    render(<Vehicles />);
+    fireEvent.click(await screen.findByRole('button', { name: /Edit 1970 Saab 900/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('combobox', { name: /Color/i })).toHaveTextContent('Teal');
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByLabelText(/License plate/i)).toHaveValue('OLD PLATE');
+    fireEvent.click(screen.getByRole('button', { name: 'Save vehicle' }));
+    expect(await within(screen.getByRole('dialog')).findByText('Plate already used')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save vehicle' }));
+    await waitFor(() => expect(api.put).toHaveBeenLastCalledWith('/vehicles/7', expect.objectContaining({ make: 'Saab', model: '900', color: 'Teal', isDefault: true })));
+    expect(vi.mocked(api.put).mock.lastCall?.[1]).not.toHaveProperty('licensePlate');
+    expect(vi.mocked(api.put).mock.lastCall?.[1]).not.toHaveProperty('year');
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  });
+});
