@@ -279,6 +279,7 @@ const QUERY_SPECS = [
 const CONTEXT_SPECS = [
   { query: 'startup', requiredFirstPath: 'AGENTS.md' },
   { query: 'current project status', requiredFirstPath: 'docs/current-state.md' },
+  { query: 'latest build', requiredFirstPath: 'docs/current-state.md', requiredFirstSummaryContains: 'Playwright Tests succeeded' },
   { query: 'local development setup', requiredFirstPath: 'docs/development.md' },
   { query: 'deployment and promotion', requiredFirstPath: 'docs/operations.md' },
   { query: 'plan and task handoff', requiredFirstPath: 'docs/knowledge.md' },

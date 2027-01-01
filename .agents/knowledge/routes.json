@@ -302,11 +302,15 @@
     {
       "source": "docs/current-state.md",
       "heading": "Current project status",
-      "purpose": "Dated local branch/HEAD and preserved work; recheck Git and distinguish remote/live evidence.",
+      "purpose": "Latest dev source build 9e3076d42d64d121cedf5f137475a51b1e34305b; exact-head Playwright Tests succeeded; deployed web and backend revisions verified separately.",
       "tags": [
         "current",
         "project",
         "status",
+        "latest",
+        "build",
+        "dev",
+        "CI",
         "continue",
         "work",
         "progress"
@@ -329,7 +333,7 @@
     {
       "source": "docs/current-state.md",
       "heading": "Deployment evidence and next actions",
-      "purpose": "Live revision, billing and cloud health remain unverified until current evidence is collected.",
+      "purpose": "Dated serving web and backend revisions, traffic, image digests and health; source mapping and remaining cloud checks are unverified.",
       "tags": [
         "deployment",
         "evidence",
