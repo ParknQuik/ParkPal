@@ -17,6 +17,9 @@ describe('web CSP image rendering', () => {
       const headers = readFileSync(output, 'utf8')
       expect(headers).toContain(`connect-src 'self' https://api.parkpal.com https://parkpal-backend-dev-cxntrkjjmq-as.a.run.app ${origin} `)
       expect(headers).not.toContain('__VITE_API_ORIGIN__')
+      const imageSources = headers.match(/img-src ([^;]+)/)?.[1].split(/\s+/)
+      expect(imageSources).toContain('blob:')
+      expect(headers.match(/script-src ([^;]+)/)?.[1].split(/\s+/)).not.toContain('blob:')
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }
