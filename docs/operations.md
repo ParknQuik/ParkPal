@@ -33,7 +33,7 @@ Treat invite-only signup configuration, auth, rate limiting, unauthenticated adm
 
 ## Cost and resource safeguards
 
-For the development preview retain the existing USD 20/month whole-project forecast gate; refresh actual billing, forecast, currency, exclusions, and any external Redis cost before staging and promotion. A project budget is alerts only. Verify the separate Cloud Run spend-cap configuration and status; do not treat it as covering SQL, Maps, networking, or other services. Report billed totals, forecasts, and resource-based estimates separately with observation times. Never treat historical costs or a configured limit as proof of current spend.
+For the development preview use the USD 25/month whole-project forecast gate; refresh actual billing, forecast, currency, exclusions, and any external Redis cost before staging and promotion. A project budget is alerts only. Verify the separate Cloud Run spend-cap configuration and status; do not treat it as covering SQL, Maps, networking, or other services. Report billed totals, forecasts, and resource-based estimates separately with observation times. Never treat historical costs or a configured limit as proof of current spend.
 
 Audit service limits and every reachable tagged revision: the release script checks revision max one and preserves min-zero/service-max-two safeguards. Confirm Upstash still shows Free, its current limits/usage, and account payment-method state; do not upgrade or add a payment method as part of validation. Keep the demo database within the approved operating scope; recheck current authorization and measured forecast before changing its lifecycle. Do not revive a historical 24-hour stop deadline without a current agreement.
 

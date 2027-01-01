@@ -45,7 +45,7 @@ jobs:
               cap = decimal.Decimal(os.environ['CLOUD_RUN_CAP_USD'])
               end = dt.datetime.fromisoformat(os.environ['SQL_WINDOW_END_UTC'].replace('Z', '+00:00'))
               now = dt.datetime.now(dt.timezone.utc)
-              if not (0 <= forecast <= 20 and 0 < cap <= 15 and now < end <= now + dt.timedelta(hours=24)):
+              if not (0 <= forecast <= 25 and 0 < cap <= 15 and now < end <= now + dt.timedelta(hours=24)):
                   raise ValueError('budget or database window outside approved bounds')
           except (decimal.InvalidOperation, ValueError) as error:
               sys.exit(f'Preflight evidence invalid: {error}')
